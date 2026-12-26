@@ -76,10 +76,19 @@ optics = dict(
     mu_a=num(0, 1e5, 'mm⁻¹'),
     g=num(-0.999, 0.999),
 )
+optical_ref = obj(
+    dict(
+        id={'type': 'string', 'minLength': 1, 'maxLength': 60, 'not': {'pattern': '[^a-z0-9-]'}},
+        rgb_nm=arr(integer(400, 700), 3, 3),
+    ),
+    ['id', 'rgb_nm'],
+)
 mat = obj(
     dict(
         **optics,
         name=text,
+        library_name=dict(type='string', minLength=1, maxLength=80),
+        optical_ref=optical_ref,
         parent=integer(-1),
         interface=one('ideal', 'fresnel'),
         kind=one('glass', 'opaque', 'ignore'),

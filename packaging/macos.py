@@ -12,7 +12,7 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = '0.1.0-beta.5'
+VERSION = '0.1.0-beta.6'
 PYTHON = '3.12.16'
 BUILD = '20261215'
 RUNTIME_SHA256 = '608715a9847420a9928bdf8d2fb8138b85fdd688880a5f957c25513160597255'

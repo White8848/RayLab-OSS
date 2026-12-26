@@ -6,20 +6,63 @@ RayLab 是一款用于照明设计的**非序列蒙特卡洛光线追迹**工具
 
 ## 下载安装包
 
-[RayLab 0.1.0 Beta 5 发布说明](https://github.com/White8848/RayLab-OSS/releases/tag/v0.1.0-beta.5) · [所有版本](https://github.com/White8848/RayLab-OSS/releases)
+[RayLab 0.1.0 Beta 6 发布说明](https://github.com/White8848/RayLab-OSS/releases/tag/v0.1.0-beta.6) · [所有版本](https://github.com/White8848/RayLab-OSS/releases)
 
-两个安装包都包含 Python、Qt、STEP 导入组件和 CPU 内核，无需另装开发工具。安装后打开 **仿真 → 基础算例…** 即可[试跑第一个模型](#第一次仿真)。
+两个安装包都包含 Python、Qt、STEP 导入组件、CPU 内核与[离线材料库](#材料库与导入导出)。安装后可直接[新建工程](#新建和保存工程)，选择透光平板或 45° 反射镜试跑。
 
 | 系统 | 下载安装包 | 安装与启动 | 校验文件 |
 | --- | --- | --- | --- |
-| Windows x64 | **[下载 Windows 版（EXE）](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.5/RayLab-0.1.0-beta.5-windows-x64-setup.exe)** | 运行安装程序，从开始菜单打开 **RayLab Beta**。 | [SHA-256](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.5/RayLab-0.1.0-beta.5-windows-x64-setup.exe.sha256) |
-| macOS 14 及以上 · Apple 芯片 | **[下载 Mac 版（DMG）](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.5/RayLab-0.1.0-beta.5-macOS-arm64.dmg)** | 打开磁盘映像，将 **RayLab** 拖入「应用程序」。实验性 Metal 加速需要 M4 或更新芯片。 | [SHA-256](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.5/RayLab-0.1.0-beta.5-macOS-arm64.dmg.sha256) |
+| Windows x64 | **[下载 Windows 版（EXE）](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.6/RayLab-0.1.0-beta.6-windows-x64-setup.exe)** | 运行安装程序，从开始菜单打开 **RayLab Beta**。 | [SHA-256](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.6/RayLab-0.1.0-beta.6-windows-x64-setup.exe.sha256) |
+| macOS 14 及以上 · Apple 芯片 | **[下载 Mac 版（DMG）](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.6/RayLab-0.1.0-beta.6-macOS-arm64.dmg)** | 打开磁盘映像，将 **RayLab** 拖入「应用程序」。实验性 Metal 加速需要 M4 或更新芯片。 | [SHA-256](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.6/RayLab-0.1.0-beta.6-macOS-arm64.dmg.sha256) |
 
-Windows 安装程序未签名，Mac 应用采用本地临时签名，未经 Apple 公证。系统可能阻止首次启动。安装前请将下载文件的 SHA-256 与[发布页](https://github.com/White8848/RayLab-OSS/releases/tag/v0.1.0-beta.5)上的值核对。
+Windows 安装程序未签名，Mac 应用采用本地临时签名，未经 Apple 公证。系统可能阻止首次启动。安装前请将下载文件的 SHA-256 与[发布页](https://github.com/White8848/RayLab-OSS/releases/tag/v0.1.0-beta.6)上的值核对。
 
 ![RayLab 工作台显示 45° 镜面上的入射照度、抽样光路、主屏亮度和光通量统计](docs/workbench.png)
 
 *图中的光从右侧射向 45° 反射镜，再转向上方的接收屏。镜面上的颜色表示入射照度（lx），右下角是主屏亮度（cd/m²）。画面只显示 48 条抽样光路，统计使用了 150 万条光线。*
+
+## 新建和保存工程
+
+在工作台点击 **新建工程** 或按 **Ctrl+N**（Mac 用 **⌘N**），输入名称后选择起始模型。
+
+| 起始模型 | 下一步 |
+| --- | --- |
+| 空白工程 | 先设置光源、接收器和追迹参数，可随时保存为 JSON 草稿。按 **Ctrl+I** 或拖入 STEP、STP、NPZ 添加第一个模型，即可设置材料并运行。 |
+| 透光平板 | 按 **F5**（Mac 用 **⌘R**）查看光线穿过 2 mm 厚平板后的分布，改变折射率再比较。 |
+| 45° 反射镜 | 直接运行即可观察反射光路，查看镜面入射照度与主屏亮度。 |
+
+首次导入会根据模型尺寸和光轴调整仍为默认值的单灯位置、接收面位置、边长和评价区半径。自定义坐标和阵列位置会保留，请在仿真前核对。空白草稿只能在Beta 6 或更新的桌面工作台中打开，添加模型并保存后即可用于命令行。对已有模型的工程，导入会切换到新的工程。
+
+标题中的 **\*** 表示有未保存的内容。**Ctrl+S** 首次保存时选择文件，之后直接更新该文件。**Ctrl+Shift+S** 另存为副本。Mac 将 Ctrl 换成 ⌘。模板首次保存时会把小型 NPZ 网格放在 JSON 旁，迁移时请一起复制。自行导入的模型和外部配光仍使用文件引用。
+
+## 材料库与导入导出
+
+在 **光学 → 材料库**（**Ctrl+M**，Mac 用 **⌘M**）中，即使没有打开工程，也能搜索、新建和交换材料。可按来源和透光类型筛选。公开数据和 15 种演示预设分组显示，后者仅供试算。
+
+### 使用公开光学数据
+
+选择「公开数据」即可离线使用 [RefractiveIndex.INFO](https://github.com/polyanskiy/refractiveindex.info-database/tree/e6d15e364f70de1cad8a96a20f75689f2fba8b21) 的 47 条记录。光学塑料组有 16 条，覆盖 PMMA、PC、PS、PET、PVC、PEI、SAN、ZEONEX E48R、NAS-21 和 Optorez 1330。另有薄膜与聚合物、硅胶与光学胶、光刻胶、光学玻璃。搜索「亚克力」可比较不同来源的 PMMA。点击材料名称下方的来源链接可在线查阅对应记录和原始文献。
+
+1. 选择与实际样品相近的材料。19 条记录有消光系数 k，按 μa = 4πk/λ 换算吸收系数，λ 用 mm。其余记录只提供折射率，吸收默认取 0。散射、扩散粉和粗糙度都默认取 0。这些默认值需要按样品校准。薄膜参数用于厚件时请核对吸收和厚度。
+2. 点击「按波长取值…」查看折射率曲线。通用值以 587.6 nm 为参考，R、G、B 默认分别取 630、530、460 nm。可输入各通道实际使用的代表波长，单色可将三个输入设为相同值。取值范围限于原数据与 400–700 nm 的交集。色散公式直接计算，表格对 n 和 k 分别线性插值。
+3. 点击「写入编辑区」替换分色折射率和可用的分色吸收值。缺少 k 时保留手填的吸收值。光源、通用值和散射参数均不变。RayLab 仍按 RGB 追迹，运行时使用保存的参数副本。
+
+### 保存与交换
+
+1. **编辑和复用**。选中预设或点击「新建材料」，填写名称、通用光学参数和 RGB 覆盖值。分色栏留空表示继承，填 0 表示显式设为零。点击「保存到个人库」。选中个人材料后，修改名称可保存副本或点击「更名」。
+2. **赋给零件**。选中工程树中的目标零件，再打开材料库，可从个人材料、内置预设或当前工程中的其他零件复制参数。点击「应用到零件」，按 **F5**（Mac 用 **⌘R**）重算。零件名称、表面覆盖和装配关系会保留。保存工程时写入参数副本和来源材料名，之后更新个人库不会改变已保存的工程。
+3. **导入**。点击「导入材料…」或拖入一个 JSON 或 CSV 到材料库窗口。预览并勾选材料，同名时默认保留两份，也可跳过或覆盖。确认导入会立即写入个人库。
+4. **导出**。可选当前材料、个人库、当前工程、演示预设、公开光学塑料或全部公开数据。当前材料包含尚在编辑的值，整库与工程使用已保存或已应用的值，公开数据使用默认采样。文件不含零件网格和选面信息。
+
+公开材料另保存来源编号和 RGB 波长。JSON 和工程用 `optical_ref`，CSV 用「来源编号」「R 波长 (nm)」「G 波长 (nm)」「B 波长 (nm)」四列。仅修改波长列不会重算参数，请用「按波长取值」重算。来源未知时仍可使用保存的光学参数。早期版本可能无法读取含来源字段的新文件。
+
+推荐用 **JSON**（`RayLab.materials/1`）完整交换材料库。批量修改可先导出 **CSV** 作为模板，用 UTF-8 保存，一行一种材料。至少需要「材料名称」「材料类型」两列。类型可填「透光」「不透光」「忽略」。系数用 mm⁻¹，添加量用 ‰，反射率和镜面占比填 0 至 1。漫反射曲线列保存极角与相对光强的 JSON 数组。只导入一条角度曲线时，请使用不透光材料右侧的「导入曲线」。
+
+个人库默认保存在用户数据目录下的 `data/user_materials.json`。将鼠标移到窗口左下角的提示上可查看完整路径。保存在个人库中的更改独立于工程的撤销和取消操作。
+
+## 曲面自动优化
+
+在三维视图中右键单击带面号的 CAD 平面，选择「曲面自动优化…」。可手绘轮廓或导入 DXF、CSV、TXT，设置壁厚、间距和优化区域。生成方案后，用独立采样检查照度或亮度变化，再保存为单独的工程。
 
 ## 从源码运行
 
@@ -66,7 +109,7 @@ python -X utf8 boot.py
 
 ## 第一次仿真
 
-**手头没有 CAD 文件也能试。** 工作台启动时是空白的，选择 **仿真 → 基础算例…**。新窗口会自动追迹一个 100 lm 光源发出的 100 万条光线。
+**手头没有 CAD 文件也能试。** 可在起始页选择「新建工程」，也可选择 **仿真 → 基础算例…**。新窗口会自动追迹一个 100 lm 光源发出的 100 万条光线。
 
 1. 在默认的「锥形反射杯」算例中，记下**接收效率**。打开「照度分布」，移动鼠标读取局部照度，再看「中心截面」上光斑从中心到边缘的变化。
 2. 将「模型类型」改为「自由空间」，保留光源和接收器设置，按 **F5**（Mac 用 **⌘R**）重算。

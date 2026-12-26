@@ -622,6 +622,14 @@ class Viewport(W.QWidget):
         self.cfg, self.result = cfg, result
         self._parts = parts
         self._layer = self._samples = self._probe = None
+        if not parts:
+            # A draft can follow a solved assembly. Release its picking and display data.
+            self.triangles = self.hit = self.tri_hit = self._marked = None
+            self.visible = self.palette = self.ids = self._offsets = None
+            self._buffer = self._render_key = self._segment_key = None
+            self.rays, self._nav, self._segments = [], [], []
+            self.reset()
+            return
         self.triangles = np.ascontiguousarray(np.concatenate([p['mesh'] for p in parts]), dtype=np.float32)
         self.ids = np.repeat(np.arange(len(parts), dtype=np.int32), [len(p['mesh']) for p in parts])
         self._offsets = np.cumsum([0] + [len(p['mesh']) for p in parts])

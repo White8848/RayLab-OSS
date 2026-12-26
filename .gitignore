@@ -35,6 +35,7 @@
 !/packaging/
 !/packaging/setup.nsi
 !/packaging/stage.py
+!/packaging/optical_catalog.py
 !/packaging/wheels.lock
 !/packaging/macos.lock
 !/packaging/macos.py

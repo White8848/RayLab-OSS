@@ -6,14 +6,35 @@ RayLab is a desktop and command-line tool for non-sequential Monte Carlo ray tra
 
 ## Download RayLab
 
-[RayLab 0.1.0 Beta 5](https://github.com/White8848/RayLab-OSS/releases/tag/v0.1.0-beta.5) includes Python, Qt, STEP support and the CPU solver. Once installed, skip to [your first simulation](#trace-your-first-rays-without-a-cad-file).
+[RayLab 0.1.0 Beta 6](https://github.com/White8848/RayLab-OSS/releases/tag/v0.1.0-beta.6) includes Python, Qt, STEP support and the CPU solver. Once installed, skip to [your first simulation](#trace-your-first-rays-without-a-cad-file).
 
 | Platform | Installer | How to install | Checksum |
 | --- | --- | --- | --- |
-| Windows x64 | [Download EXE](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.5/RayLab-0.1.0-beta.5-windows-x64-setup.exe) | Run the installer and open **RayLab Beta** from Start. | [SHA-256](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.5/RayLab-0.1.0-beta.5-windows-x64-setup.exe.sha256) |
-| macOS 14 or later, Apple silicon | [Download DMG](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.5/RayLab-0.1.0-beta.5-macOS-arm64.dmg) | Open the disk image and drag **RayLab** to Applications. Experimental Metal acceleration requires M4 or newer. | [SHA-256](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.5/RayLab-0.1.0-beta.5-macOS-arm64.dmg.sha256) |
+| Windows x64 | [Download EXE](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.6/RayLab-0.1.0-beta.6-windows-x64-setup.exe) | Run the installer and open **RayLab Beta** from Start. | [SHA-256](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.6/RayLab-0.1.0-beta.6-windows-x64-setup.exe.sha256) |
+| macOS 14 or later, Apple silicon | [Download DMG](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.6/RayLab-0.1.0-beta.6-macOS-arm64.dmg) | Open the disk image and drag **RayLab** to Applications. Experimental Metal acceleration requires M4 or newer. | [SHA-256](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.6/RayLab-0.1.0-beta.6-macOS-arm64.dmg.sha256) |
 
-The Windows installer is unsigned. The Mac app has an ad hoc signature and has not been notarized by Apple. Your system may block the first launch. Compare the SHA-256 digest with the value on the [release page](https://github.com/White8848/RayLab-OSS/releases/tag/v0.1.0-beta.5) before installing.
+The Windows installer is unsigned. The Mac app has an ad hoc signature and has not been notarized by Apple. Your system may block the first launch. Compare the SHA-256 digest with the value on the [release page](https://github.com/White8848/RayLab-OSS/releases/tag/v0.1.0-beta.6) before installing.
+
+## Create a project
+
+Choose **新建工程** (New project). Press **Ctrl+N** on Windows or **⌘N** on Mac.
+
+- Choose **空白工程** to edit the light sources, detector and sampling settings. You can save and reopen this draft in the desktop app. Drag in a STEP, STP or NPZ model and save again to get a project you can run from the command line. Check lamp and detector positions after import. The app fits default positions to the model and keeps custom positions and arrays.
+- Choose **透光平板** (transparent plate) or **45° 反射镜** (mirror), then press **F5** or **⌘R** to run without a CAD file.
+
+An asterisk marks unsaved work. **Ctrl+S** chooses a location on first save, then updates that file. **Ctrl+Shift+S** saves a copy. Use **⌘** in place of Ctrl on Mac. Keep the template’s NPZ mesh next to its JSON when moving the project.
+
+## Manage and exchange materials
+
+Press **Ctrl+M** (**⌘M** on Mac) to open **材料库** (Material library), even without a project. Search the built-in presets or create a named material and select **保存到个人库** (Save to personal library). Presets are illustrative assumptions. A blank RGB cell inherits the general value, while zero is an explicit override.
+
+Choose **公开数据** (Open data) for 47 offline [RefractiveIndex.INFO](https://github.com/polyanskiy/refractiveindex.info-database/tree/e6d15e364f70de1cad8a96a20f75689f2fba8b21) records including 16 optical plastics entries. Click the source link to inspect the sample and original references. **按波长取值** (Sample by wavelength) previews dispersion and updates the RGB indices and available absorption values. Default RGB wavelengths are 630, 530 and 460 nm. The general value uses 587.6 nm. Sampling stays within both the source range and 400–700 nm. The three-channel light source stays unchanged.
+
+For 19 records with extinction data, RayLab converts k to absorption with μa = 4πk/λ using λ in mm. Missing absorption defaults to zero and resampling preserves manually entered absorption in that case. Scattering and roughness default to zero. Calibrate these assumptions for the actual part and check the thickness when using film measurements.
+
+Use **导入材料** (Import) to preview JSON or UTF-8 CSV files and select rows. For duplicate names you can keep both, skip or replace. **导出材料** (Export) can save the current edit, personal library, project materials, demo presets, optical plastics or all open data. Open catalog exports use the defaults. Current edits and projects retain sampled values, source ID and RGB wavelengths. Editing a wavelength in a file does not recalculate the optical properties. Older builds may reject the optional reference fields.
+
+To assign a material, select the target part first, open the library and choose **应用到零件** (Apply to part). Saving the project stores a copy of the parameters and the source name. Existing face rules stay with the part. Future library edits do not change saved projects.
 
 ## Build the CPU version from source
 

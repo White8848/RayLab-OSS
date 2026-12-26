@@ -15,7 +15,7 @@ SetCompressor /FINAL zlib
 !endif
 
 !define APP_NAME "RayLab Beta"
-!define VERSION "0.1.0-beta.5"
+!define VERSION "0.1.0-beta.6"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\RayLabBeta"
 !define TEST_MARKER ".raylab-testmode"
 
@@ -23,7 +23,7 @@ Name "${APP_NAME} ${VERSION}"
 OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\${APP_NAME}"
 BrandingText "RayLab  ·  Windows x64"
-VIProductVersion "0.1.0.5"
+VIProductVersion "0.1.0.6"
 VIAddVersionKey /LANG=2052 "ProductName" "${APP_NAME}"
 VIAddVersionKey /LANG=2052 "ProductVersion" "${VERSION}"
 VIAddVersionKey /LANG=2052 "FileVersion" "${VERSION}"

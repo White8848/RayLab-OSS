@@ -42,6 +42,8 @@ from ui_kit import (
 )
 import adaptive_trace as adaptive
 from app_paths import DIALOG_DIR, WORK_DIR
+from project_dialog import NewProjectDialog, StartPage, project_prompt
+from project_draft import attach_model, blank_project, is_draft, validate_draft
 from camera_model import camera, measurement_name
 from transport_config import incident_faces
 from light_sources import summary as source_summary
@@ -74,20 +76,23 @@ def incident_mode(index):
 
 def project_files(cfg):
     from raylab_ai.project import refs
-    yield from refs(cfg)
+    for node, key in refs(cfg):
+        if key != 'cache' or not is_draft(cfg):
+            yield node, key
 
 
-def read_project(filename):
+def read_project(filename, cfg=None):
     # Resolve light file references even for an incomplete project being repaired.
     # Full validation runs in Job before the document can enter the workbench.
     from raylab_ai.project import read, ref, schema
     path = Path(filename)
-    cfg = read(path)
+    if cfg is None:
+        cfg = read(path)
     if not isinstance(cfg.get('cache'), str):
         raise ValueError('请选择装配工程 JSON。基础算例请从“基础算例”窗口打开。')
     for node, key in project_files(cfg):
         node[key] = str(ref(path.parent, node[key]))
-    if not Path(cfg['cache']).is_file():
+    if not is_draft(cfg) and not Path(cfg['cache']).is_file():
         raise ValueError('找不到工程依赖的 NPZ 网格。请恢复网格文件，或重新导入 STEP。')
     for key in schema.hardware:
         cfg.pop(key, None)
@@ -107,29 +112,51 @@ class Job(C.QThread):
         self.path = path
         self.cfg = deepcopy(cfg)
         self.problem = self.result = self.parts = None
+        self.draft = None
+        self.hardware = {}
         self.stopped_empty = False
 
     def run(self):
         try:
             from assembly import import_project, simulate, get_parts, validate
 
-            if self.task == 'import':
+            if self.task == 'new':
+                self.name = self.cfg['name']
+                self.template = self.cfg['template']
+                if self.template == 'blank':
+                    self.cfg = blank_project()
+                else:
+                    from project_templates import create_project
+                    self.stage.emit('正在创建模板模型…')
+                    self.cfg = create_project(self.template)
+            elif self.task == 'import':
                 self.stage.emit('正在解析装配体并划分网格…')
                 self.cfg = import_project(str(self.path), **(self.cfg or {}))
+                if self.draft is not None:
+                    self.cfg = attach_model(self.draft, self.cfg)
             elif self.task == 'open':
                 from raylab_ai import project as api
-                if 'extends' in api.read(self.path):
+                self.file_stamp = Path(self.path).stat().st_mtime_ns
+                doc = api.read(self.path)
+                if 'extends' in doc:
                     import uuid
                     self.stage.emit('正在构建 AI 配方并检查实体与评价区…')
                     output = WORK_DIR / 'recipes' / uuid.uuid4().hex
                     api.compile_project(*api.source(self.path), {}, output)
                     self.recipe_path = self.path
                     self.path = output / 'project.json'
-                self.cfg = read_project(self.path)
-                from raylab_ai.schema import validate as validate_document
-                validate_document(self.cfg, 'project')
+                    doc = api.read(self.path)
+                # Keep CLI backend choices on disk without changing local device settings.
+                self.hardware = {k: doc[k] for k in api.schema.hardware if k in doc}
+                self.cfg = read_project(self.path, doc)
+                if not is_draft(self.cfg):
+                    api.schema.validate(self.cfg, 'project')
             elif self.cfg is None:
-                raise ValueError('请先打开工程或导入装配。')
+                raise ValueError('请先新建或打开工程。')
+            if self.task in ('new', 'open') and is_draft(self.cfg):
+                validate_draft(self.cfg)
+                self.parts = []
+                return
             if not self.cfg.get('materials'):
                 raise ValueError('工程中未找到实体材料。')
             for m in self.cfg['materials']:
@@ -137,9 +164,9 @@ class Job(C.QThread):
             self.cfg.setdefault('cutoff', 1.0e-8)
             self.cfg.setdefault('exponent', 1.0)
             self.cfg.setdefault('roi_mode', 'circle')
-            if self.task in ('open', 'import'):
+            if self.task in ('new', 'open', 'import'):
                 self.parts = get_parts(self.cfg)
-                if self.task == 'open':
+                if self.task != 'import':
                     validate(self.cfg, self.parts)
                     adaptive.settings(self.cfg)
                     for m, part in zip(self.cfg['materials'], self.parts):
@@ -203,6 +230,12 @@ class MainWindow(W.QMainWindow):
         self.channel_checks, self.actions, self.part_items = [], [], []
         self.previous_mcd = [1.0] * 3
         self.idle_actions = []
+        self.document_actions = []
+        self.file_hardware = {}
+        self.file_stamp = None
+        self.recipe_path = None
+        self.last_directory = DIALOG_DIR
+        self.template = None
         self.undo_stack, self.redo_stack = [], []
         self.snapshot = self.fixed_layout = None
         self.last_clip, self.last_rays = 2, 48
@@ -210,6 +243,7 @@ class MainWindow(W.QMainWindow):
         self.current_name = '装配工程'
         self.compare_dirty = True
         self.edit_pending = False
+        self.picking_optimization = False
         root, body = panel()
         self.setCentralWidget(root)
         body.addWidget(self._header())
@@ -230,8 +264,7 @@ class MainWindow(W.QMainWindow):
         self.loading = False
         self.busy(False)
         self.cut.setCurrentIndex(self.cut.findData(-1))
-        self.view_info.setText(shortcut_hint('Ctrl+O 打开工程    /    Ctrl+I 导入 STEP 或 NPZ'))
-        self.status.setText('可将模型或工程 JSON 拖入窗口，每次一个文件。')
+        self.status.setText(shortcut_hint('Ctrl+N 新建工程    /    Ctrl+O 打开    /    Ctrl+I 导入模型'))
 
     def _setup_drop_hint(self):
         box, layout = panel('dropHint', space=8)
@@ -268,7 +301,11 @@ class MainWindow(W.QMainWindow):
             return
         task, path = target
         title = '松开以导入模型' if task == 'import' else '松开以打开工程或配方'
-        self.drop_title.setText(title + ('，替换当前工程' if self.project else ''))
+        if task == 'import' and is_draft(self.project):
+            title = '松开以将模型添加到当前工程'
+        elif self.project:
+            title += '，替换当前工程'
+        self.drop_title.setText(title)
         self.drop_hint.setGeometry(self.centralWidget().rect().adjusted(10, 10, -10, -10))
         self.drop_name.setText(self.drop_name.fontMetrics().elidedText(
             path.name, Qt.ElideMiddle, self.drop_hint.width() - 64))
@@ -291,7 +328,7 @@ class MainWindow(W.QMainWindow):
     def dropEvent(self, event):
         self.drop_hint.hide()
         target = self._drop_file(event)
-        if not target or not self.confirm():
+        if not target or not self.prepare_switch(target[0]):
             event.ignore()
             return
         task, path = target
@@ -330,7 +367,9 @@ class MainWindow(W.QMainWindow):
             btn.setProperty('fullText', name)
             r.addWidget(btn)
             self.ribbon.append(btn)
-            if guard:
+            if guard == 'document':
+                self.document_actions.append(btn)
+            elif guard:
                 self.actions.append(btn)
             return btn
 
@@ -339,21 +378,22 @@ class MainWindow(W.QMainWindow):
             r.addWidget(divider(True, 39))
             r.addSpacing(5)
 
+        self.new_button = action('新建', 'new', self.new_project, '新建工程   Ctrl+N', False)
         self.open_button = action('打开', 'open', self.open_project, '打开工程   Ctrl+O', False)
-        self.save_button = action('保存', 'save', self.save_project, '保存工程与参数   Ctrl+S')
-        self.import_button = action('导入 STEP', 'import', self.import_cad, '导入 STEP 或网格   Ctrl+I', False)
-        self.idle_actions.extend([self.open_button, self.import_button])
+        self.save_button = action('保存', 'save', self.save_project, '保存工程与参数   Ctrl+S', 'document')
+        self.import_button = action('导入模型', 'import', self.import_cad, '导入 STEP 或网格   Ctrl+I', False)
+        self.idle_actions.extend([self.new_button, self.open_button, self.import_button])
         group()
         self.tabs = W.QButtonGroup(self)
         for i, (name, code) in enumerate(
             [('零件材料', 'material'), ('RGB 光源', 'light'), ('接收器', 'target'), ('追迹设置', 'chip')]
         ):
-            b = action(name, code, lambda _, k=i: self.show_properties(k))
+            b = action(name, code, lambda _, k=i: self.show_properties(k), guard='document' if i else True)
             self.tabs.addButton(b, i)
         group()
-        action('轴测图', 'cube', lambda: self.orient('iso'), '重置三维视角   0', False)
-        action('适配窗口', 'fit', lambda: self.orient('fit'), '居中并适配   F', False)
-        self.slice_btn = action('剖切', 'cut', self.toggle_section, '显示或隐藏剖切面', False)
+        action('轴测图', 'cube', lambda: self.orient('iso'), '重置三维视角   0')
+        action('适配窗口', 'fit', lambda: self.orient('fit'), '居中并适配   F')
+        self.slice_btn = action('剖切', 'cut', self.toggle_section, '显示或隐藏剖切面')
         self.ray_btn = action('光路', 'ray', self.toggle_paths, '显示或隐藏抽样光线', False)
         for b in (self.slice_btn, self.ray_btn):
             b.setCheckable(True)
@@ -396,7 +436,7 @@ class MainWindow(W.QMainWindow):
         self.engineering_actions = []
         for i, (title, symbol, callback, tip) in enumerate(
             [
-                ('材料库', 'material', self.configure_material, '零件材料、分色参数与自定义材料库'),
+                ('材料库', 'material', self.configure_material, '管理、导入和导出光学材料   Ctrl+M'),
                 ('表面属性', 'cube', self.configure_surfaces, '按 CAD 面或区域赋值，Shift + 单击三维实体面'),
                 ('样片拟合', 'plot', self.fit_sample, '按平板透射数据反求散射与吸收系数'),
                 ('光源阵列', 'light', self.configure_sources, '逐灯配光、光线文件、位置与阵列'),
@@ -410,12 +450,17 @@ class MainWindow(W.QMainWindow):
             if i in (0, 3, 5, 7):
                 h.addWidget(divider(True, 18))
             b = tool(symbol, tip, lambda _, fn=callback: fn(), title)
-            if i == 7:
+            if i == 0:
+                self.material_button = b
+                self.idle_actions.append(b)
+            elif i == 7:
                 self.budget_button = b
                 b.setEnabled(False)
             elif i == 8:
                 self.reference_button = b
                 b.setEnabled(False)
+            elif i in (3, 4):
+                self.document_actions.append(b)
             else:
                 self.actions.append(b)
             self.engineering_actions.append((title, symbol, callback))
@@ -436,16 +481,22 @@ class MainWindow(W.QMainWindow):
             if key:
                 bind_key(a, key)
             a.triggered.connect(lambda _: fn())
-            if guard:
+            if guard == 'document':
+                self.document_actions.append(a)
+            elif guard:
                 self.actions.append(a)
             return a
 
         m = menu('文件(&F)')
+        self.new_action = add(m, '新建工程…', self.new_project, 'Ctrl+N', 'new')
+        self.idle_actions.append(self.new_action)
         self.idle_actions.append(add(m, '打开工程或 AI 配方…', self.open_project, 'Ctrl+O', 'open'))
-        add(m, '导出 AI 工程包…', self.export_ai, None, 'save', True)
         self.idle_actions.append(add(m, '导入 STEP / NPZ…', self.import_cad, 'Ctrl+I', 'import'))
         self.idle_actions.append(add(m, '精细导入 STEP…', lambda: self.import_cad(fine=True), None, 'import'))
-        self.save_action = add(m, '保存工程…', self.save_project, 'Ctrl+S', 'save', True)
+        m.addSeparator()
+        self.save_action = add(m, '保存工程', self.save_project, 'Ctrl+S', 'save', 'document')
+        self.save_as_action = add(m, '工程另存为…', self.save_as, 'Ctrl+Shift+S', 'save', 'document')
+        add(m, '导出 AI 工程包…', self.export_ai, None, 'save', True)
         m.addSeparator()
         m.addMenu(self.export_menu)
         add(m, '关闭', self.close, 'Ctrl+W' if MACOS else 'Alt+F4')
@@ -480,15 +531,20 @@ class MainWindow(W.QMainWindow):
         for i, (text, glyph) in enumerate(
             [('零件材料', 'material'), ('RGB 光源', 'light'), ('接收器', 'target'), ('追迹设置', 'chip')]
         ):
-            add(m, text, lambda k=i: self.show_properties(k), None, glyph, True)
+            add(m, text, lambda k=i: self.show_properties(k), None, glyph, 'document' if i else True)
         m.addSeparator()
-        for title, symbol, fn in self.engineering_actions[:5]:
-            add(m, title + '…', fn, None, symbol, True)
+        for i, (title, symbol, fn) in enumerate(self.engineering_actions[:5]):
+            if i == 0:
+                self.material_action = add(m, title + '…', fn, 'Ctrl+M', symbol)
+                self.idle_actions.append(self.material_action)
+            else:
+                add(m, title + '…', fn, None, symbol, 'document' if i in (3, 4) else True)
         m = menu('仿真(&S)')
         self.idle_actions.append(add(m, '计算设备…', self.select_compute, 'Ctrl+Shift+D', 'chip'))
         m.addSeparator()
         for title, symbol, fn in self.engineering_actions[5:7]:
             add(m, title + '…', fn, None, symbol, True)
+        add(m, '曲面自动优化…', self.start_optimization_pick, None, 'plot', True)
         m.addSeparator()
         add(m, '运行仿真', self.start, 'F5', 'run', True)
         m.addSeparator()
@@ -623,6 +679,13 @@ class MainWindow(W.QMainWindow):
         v.addWidget(intro)
         core = Group('光学材料')
         v.addWidget(core)
+        core.head.addStretch()
+        library = make_button('材料库…', self.configure_material, 'material', 'mini')
+        library.setToolTip(shortcut_hint('从材料库选择、导入或导出   Ctrl+M'))
+        core.head.addWidget(library)
+        self.material_source = small_label('', 12, BLUE)
+        self.material_source.hide()
+        core.area.addWidget(self.material_source)
         self.add_value(core.area, 'kind', '交互类型', kind=KINDS)
         self.add_value(core.area, 'rho', '总反射率', bounds=(0.0, 1.0), step=0.01)
         self.add_value(
@@ -822,7 +885,9 @@ class MainWindow(W.QMainWindow):
         self.receiver_note = note('也可右键单击零件表面，选择“设为面接收器”。')
         faces.area.addWidget(self.pick_receiver)
         faces.area.addWidget(self.receiver_note)
-        v.addWidget(make_button('介质、接触与接收器…', self.transport_setup, 'cube', 'sub'))
+        transport = make_button('介质、接触与接收器…', self.transport_setup, 'cube', 'sub')
+        self.actions.extend([self.pick_receiver, transport])
+        v.addWidget(transport)
         a = Group('接收面位置')
         v.addWidget(a)
         v = a.area
@@ -923,7 +988,10 @@ class MainWindow(W.QMainWindow):
 
     def _cad(self):
         box, v = panel()
+        self.start_page = StartPage(self)
+        v.addWidget(self.start_page, 1)
         self.view = Viewport()
+        self.view.hide()
         self.view.setAccessibleName('三维装配  ·  左键旋转，右键单击打开菜单，右键拖动平移，滚轮缩放')
         self.view.picked.connect(self.select_by_view)
         self.view.facePicked.connect(self.face_selected)
@@ -938,6 +1006,8 @@ class MainWindow(W.QMainWindow):
         overlay.addStretch()
         v.addWidget(self.view, 1)
         tools, h = panel('subbar', (8, 0, 8, 0), 7, True)
+        self.view_tools = tools
+        tools.hide()
         tools.setFixedHeight(38)
         self.cut = choice({2: 'Z 剖切', 0: 'X 剖切', 1: 'Y 剖切', -1: '完整模型'}, 89)
         self.ray_limit = choice(
@@ -1199,9 +1269,9 @@ class MainWindow(W.QMainWindow):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if hasattr(self, 'ribbon'):
-            size = min(70, max(53, (event.size().width() - 213) // 14))
+            size = min(70, max(49, (event.size().width() - 225) // len(self.ribbon)))
             compact = {
-                '导入 STEP': '导入',
+                '导入模型': '导入',
                 '零件材料': '材料',
                 'RGB 光源': '光源',
                 '追迹设置': '追迹',
@@ -1319,6 +1389,7 @@ class MainWindow(W.QMainWindow):
             else f'{self.view.lo[index]+self.view.span[index]*fraction:.3g} mm' if self.parts else '—'
         )
         self.view_info.setText(
+            '请单击要优化的 CAD 平面    ·    Esc 取消' if self.picking_optimization else
             '请单击零件表面设置接收器    ·    Esc 取消' if self.view.receiver_mode else
             '正交投影    /    '
             + self.cut.currentText()
@@ -1473,6 +1544,10 @@ class MainWindow(W.QMainWindow):
     def material_details(self):
         i = self.selection
         m = self.project['materials'][i]
+        source = m.get('library_name', '')
+        self.material_source.setVisible(bool(source))
+        self.material_source.setText('来源材料  ·  ' + source)
+        self.material_source.setToolTip(source + '\n工程保存独立的参数副本，修改个人库不会改变已有工程。')
         glass = m['kind'] == 'glass'
         for key in ('rho', 'specular'):
             self.controls[key].setVisible(m['kind'] == 'opaque')
@@ -1495,7 +1570,7 @@ class MainWindow(W.QMainWindow):
             self.mat_note.setText(self.mat_note.text() + f" 已配置 {len(m['surfaces'])} 条表面规则。")
 
     def pick_part(self, i, *_):
-        if self.loading or i < 0 or self.project is None:
+        if self.loading or not 0 <= i < len(self.parts):
             return
         self.selection = i
         self.page_stack.setCurrentIndex(0)
@@ -1534,7 +1609,7 @@ class MainWindow(W.QMainWindow):
             return item
 
         self.root_item = root = node(self.tree, self.current_name, 'file', 'root', True)
-        self.group = node(root, f'装配体  ({len(self.parts)})', 'cube', 'group', True)
+        self.group = node(root, f'装配体  ({len(self.parts)})' if self.parts else '待导入模型', 'cube', 'group', True)
         for i, part in enumerate(self.parts):
             item = node(self.group, part['name'], 'cube', i)
             item.setToolTip(0, f"{part['name']}    /    {len(part['mesh']):,} 个三角面")
@@ -1556,7 +1631,8 @@ class MainWindow(W.QMainWindow):
                 ('方案对比', 'compare', 'compare'),
             ]
         ]
-        self.mesh_info.setText(f'{len(self.parts)} 个实体     /     {len(self.view.triangles):,} 个三角面')
+        self.mesh_info.setText(f'{len(self.parts)} 个实体     /     {len(self.view.triangles):,} 个三角面'
+                               if self.parts else shortcut_hint('Ctrl+I 导入模型'))
 
     def row_labels(self, i):
         item = self.part_items[i]
@@ -1567,9 +1643,9 @@ class MainWindow(W.QMainWindow):
             icon('eye' if self.view.visible[i] else 'off', '#7089a4' if self.view.visible[i] else '#acbdcf'),
         )
         item.setForeground(0, G.QColor(INK if self.view.visible[i] else '#8497aa'))
-        item.setToolTip(
-            0, f"{self.parts[i]['name']}  /  {KINDS[kind]}  /  {len(self.parts[i]['mesh']):,} 个三角面"
-        )
+        source = self.project['materials'][i].get('library_name')
+        item.setToolTip(0, f"{self.parts[i]['name']}  /  {KINDS[kind]}  /  {len(self.parts[i]['mesh']):,} 个三角面"
+                        + (f'\n来源材料  ·  {source}' if source else ''))
 
     def filter_parts(self, query):
         if self.loading or not self.project:
@@ -1578,7 +1654,8 @@ class MainWindow(W.QMainWindow):
         if q:
             self.group.setExpanded(True)
         for i, item in enumerate(self.part_items):
-            name = self.display_name(i) + ' ' + KINDS[self.project['materials'][i]['kind']]
+            material = self.project['materials'][i]
+            name = ' '.join([self.display_name(i), KINDS[material['kind']], material.get('library_name', '')])
             item.setHidden(q not in name.casefold())
 
     def tree_select(self, item, prev):
@@ -1665,6 +1742,8 @@ class MainWindow(W.QMainWindow):
                     elif incident is not None:
                         add('map', '查看该面二维照度图', lambda: self.show_receiver(incident, 0))
             add('cube', '编辑该面属性…', lambda: self.face_selected(i, tri))
+            if fid >= 0 and self.project['materials'][i]['kind'] != 'ignore':
+                add('plot', '曲面自动优化…', lambda: self.optimize_face(i, tri))
             m.addSeparator()
         add('panel', '编辑材料', lambda: self.select_by_view(i))
         add('material', '材料库与分色参数…', self.configure_material)
@@ -1708,7 +1787,7 @@ class MainWindow(W.QMainWindow):
             self.show_properties(0)
 
     def show_properties(self, index):
-        if self.worker or not self.project:
+        if self.worker or not self.project or (index == 0 and not self.parts):
             return
         if self.right.isHidden():
             self.toggle_panel(1)
@@ -1728,17 +1807,27 @@ class MainWindow(W.QMainWindow):
         v.setContentsMargins(22, 19, 22, 20)
         v.setSpacing(11)
         v.addWidget(label('工程操作与快捷键', 17, INK, 600))
+        scroll = W.QScrollArea()
+        scroll.setWidgetResizable(True)
+        content, tips = panel(space=10)
+        scroll.setWidget(content)
+        v.addWidget(scroll, 1)
         for title, info in [
+            ('Ctrl + N', '新建空白工程，或选择可直接仿真的透光平板、45° 反射镜模板。'),
             ('Ctrl + O / I', '打开工程或导入模型。也可将单个 JSON、STEP、STP 或 NPZ 文件拖入窗口。'),
+            ('Ctrl + S', '保存当前工程。首次保存时选择位置，标题中的 * 表示有未保存的内容。'),
+            ('Ctrl + Shift + S', '另存为新文件。迁移工程时请一并保留引用的网格和配光文件。'),
             ('工程树', '选中零件编辑材料，单击眼睛切换显示，右键可单独显示。'),
             ('三维模型', '左键拖动旋转，右键单击打开菜单，右键拖动平移，滚轮缩放。按 F 适配窗口。'),
             ('视角', '单击方向立方体切换朝向，比例保持不变。单击小房子恢复初始视图。'),
             ('面接收器', '右键单击实体面并选择“设为面接收器”，或在接收器面板中选面。Esc 取消选面。'),
             ('结果叠加', '各入射面同时显示照度云图，悬停读数。双击接收器表中的照度行可单独查看该面。'),
             ('Shift + 单击', '选取真实几何面，编辑粗糙度、涂层或反射角分布。虚拟剖面不可赋值。'),
-            ('工程工具', '材料库编辑 RGB 覆盖值，光源阵列设置各灯，观察设置可启用有限入瞳。'),
+            ('Ctrl + M', '打开材料库。可独立管理和导入导出 JSON、CSV，也可给选中零件应用材料。'),
+            ('工程工具', '光源阵列设置各灯，观察设置可启用有限入瞳。'),
             ('样片拟合', '选中透光实体，输入实测平板数据。固定折射率与散射方向参数。'),
             ('扫描与收敛', '按最低平均亮度筛选均光方案，应用后用独立批次复核采样误差。'),
+            ('曲面自动优化', '右键选择 CAD 平面，可按壁厚和间距自动避让结构，也可描点或导入 DXF、CSV、TXT。'),
             ('剖切与光路', '仅改变视图。若要排除实体，请将材料交互类型改为“忽略”。'),
             ('方案对比', '固定当前结果后修改参数，再次求解可对比变化。固定结果限本次会话。'),
             ('Ctrl + 1 / 2 / 3 / 4', '三维模型、接收面、分布剖面、方案对比'),
@@ -1755,8 +1844,13 @@ class MainWindow(W.QMainWindow):
             a = label(shortcut_hint(title), 13, BLUE, 600)
             a.setFixedWidth(136)
             h.addWidget(a)
-            h.addWidget(label(shortcut_hint(info), 13, INK))
-            v.addLayout(h)
+            text = label(shortcut_hint(info), 13, INK)
+            text.setWordWrap(True)
+            h.addWidget(text, 1)
+            tips.addLayout(h)
+        tips.addStretch()
+        screen = self.screen().availableGeometry()
+        d.resize(min(800, screen.width() - 40), min(770, screen.height() - 80))
         v.addWidget(make_button('关闭', d.accept, kind='sub'), 0, Qt.AlignRight)
         d.exec_()
 
@@ -1815,7 +1909,8 @@ class MainWindow(W.QMainWindow):
         page = self.page_stack.currentIndex()
         try:
             self.load_fields()
-            self.view.materials(self.project['materials'])
+            if self.parts:
+                self.view.materials(self.project['materials'])
             for i in range(len(self.parts)):
                 self.row_labels(i)
         finally:
@@ -1826,7 +1921,9 @@ class MainWindow(W.QMainWindow):
         self.refresh()
 
     def edit_optics(self, purpose, triangle=None, part=None):
-        if self.worker is not None or not self.project:
+        if self.worker is not None:
+            return
+        if purpose != 'material' and (not self.project or (not self.parts and purpose not in ('sources', 'camera'))):
             return
         self.commit()
         cfg = deepcopy(self.project)
@@ -1836,7 +1933,7 @@ class MainWindow(W.QMainWindow):
             if purpose == 'material':
                 from materials_dialog import MaterialDialog
 
-                d = MaterialDialog(cfg, i, self)
+                d = MaterialDialog(cfg, i if self.parts else None, self)
             elif purpose == 'surface':
                 from materials_dialog import SurfaceDialog
 
@@ -1885,6 +1982,8 @@ class MainWindow(W.QMainWindow):
                 raise ValueError('未知的工程工具')
             if d.exec_() != W.QDialog.Accepted:
                 return
+            if purpose == 'material' and not self.parts:
+                return
             if purpose in ('transport', 'face_receiver'):
                 cfg=d.values()
             elif purpose in ('material', 'fit'):
@@ -1910,7 +2009,10 @@ class MainWindow(W.QMainWindow):
                     self.project = old
                     self.reload_edit()
                     raise
-                self.append_log(d.windowTitle() + f'    参数已应用，{RUN_HINT} 重新求解')
+                self.append_log(d.windowTitle() + '    参数已应用' + (f'，{RUN_HINT} 重新求解' if self.parts else ''))
+                if purpose == 'material':
+                    self.show_properties(0)
+                    self.status.setText(f'已更新零件材料，按 {RUN_HINT} 重新仿真')
                 if purpose == 'face_receiver':
                     self.show_properties(2)
                     self.status.setText(f"已更新零件 {i} · CAD 面 {d.spec['id']}，按 {RUN_HINT} 重新仿真后查看接收器明细")
@@ -1943,15 +2045,47 @@ class MainWindow(W.QMainWindow):
     def _receiver_mode(self, enabled):
         if enabled:
             self.pages.setCurrentIndex(0)
+        else:
+            self.picking_optimization = False
         self.pick_receiver.setText('取消选面    Esc' if enabled else '在三维模型上选面')
         self.cancel_pick.setEnabled(enabled)
         self.view.set_receiver_mode(enabled)
         self.view_settings()
 
     def receiver_selected(self, i, tri):
+        optimize = self.picking_optimization
         self._cancel_receiver_pick()
         if self.worker is None and 0 <= i < len(self.parts):
-            self.edit_optics('face_receiver', tri, part=i)
+            if optimize:
+                self.optimize_face(i, tri)
+            else:
+                self.edit_optics('face_receiver', tri, part=i)
+
+    def start_optimization_pick(self):
+        self._cancel_receiver_pick()
+        self.picking_optimization = True
+        self.pick_receiver.setChecked(True)
+
+    def optimize_face(self, index, triangle):
+        if self.worker is not None or not self.project:
+            return
+        self.commit()
+        ids = self.parts[index].get('face_ids')
+        if ids is None or triangle < 0 or ids[triangle] < 0:
+            self.error('无法优化', '请选择带 CAD 面号的平面。')
+            return
+        try:
+            from plane_dialog import PlaneDialog
+            dialog = PlaneDialog(self.project, self.parts, index, int(ids[triangle]), self)
+            try:
+                dialog.exec_()
+                path = dialog.open_path
+            finally:
+                dialog.deleteLater()
+            if path and self.confirm():
+                self.launch('open', path=path)
+        except Exception as exc:
+            self.error('无法优化所选面', str(exc), traceback.format_exc())
 
     def transport_setup(self):
         self.edit_optics('transport')
@@ -2110,6 +2244,7 @@ class MainWindow(W.QMainWindow):
         )
         old_selection = self.selection
         old_page = self.page_stack.currentIndex()
+        attaching = job.task == 'import' and is_draft(self.project)
         self.loading = True
         try:
             self.project = deepcopy(job.cfg)
@@ -2117,15 +2252,33 @@ class MainWindow(W.QMainWindow):
             self.result = job.result
             self.parts = job.parts
             if not preserve:
-                self.saved = deepcopy(job.cfg)
-                self.project_path = Path(job.path) if job.task == 'open' else None
-                self.current_name = Path(job.path).stem if job.path else '装配工程'
+                if not attaching:
+                    self.saved = deepcopy(job.cfg)
+                    recipe = getattr(job, 'recipe_path', None)
+                    self.recipe_path = Path(recipe).resolve() if recipe else None
+                    self.project_path = Path(job.path) if job.task == 'open' and not recipe else None
+                    self.file_hardware = getattr(job, 'hardware', {})
+                    self.file_stamp = getattr(job, 'file_stamp', None)
+                    self.template = getattr(job, 'template', None) if self.parts else None
+                    if recipe:
+                        self.current_name = self.recipe_path.stem + '_工程'
+                    elif job.task == 'new':
+                        self.current_name = job.name
+                    else:
+                        self.current_name = Path(job.path).stem if job.path else '装配工程'
+                if job.path:
+                    self.last_directory = Path(getattr(job, 'recipe_path', job.path)).parent
                 self.previous_mcd = [1.0] * 3
                 self.undo_stack.clear()
                 self.redo_stack.clear()
                 self.slider.setValue(500)
                 self.cut.setCurrentIndex(self.cut.findData(-1))
                 self.pages.setCurrentIndex(0)
+                self.out_tabs.setCurrentIndex(0)
+                self.start_page.set_draft(not self.parts)
+                self.start_page.setVisible(not self.parts)
+                self.view.setVisible(bool(self.parts))
+                self.view_tools.setVisible(bool(self.parts))
             self.snapshot = deepcopy(self.project)
             self.view.model(self.cfg or self.project, self.parts, self.result)
             self._prepare_receiver_layers(preserve)
@@ -2135,7 +2288,11 @@ class MainWindow(W.QMainWindow):
             self.load_fields()
             best = next((i for i, m in enumerate(self.project['materials']) if m['kind'] == 'glass'), 0)
             idx = old_selection if preserve else best
-            if not preserve:
+            if not self.parts:
+                self.selection = -1
+                self.tree.setCurrentItem(self.nodes[1])
+                self.page_stack.setCurrentIndex(1)
+            elif not preserve:
                 self.tree.setCurrentItem(self.part_items[idx])
         finally:
             self.loading = False
@@ -2173,7 +2330,7 @@ class MainWindow(W.QMainWindow):
                 self.append_log(self.result['warning'])
         else:
             self.clear_results()
-            self.append_log(self.current_name + '    ' + self.mesh_info.text() + '    等待运行')
+            self.append_log(self.current_name + '    ' + self.status.text())
 
     def mark(self, message, color=GREEN, tooltip=''):
         self.badge.setText(message)
@@ -2201,8 +2358,10 @@ class MainWindow(W.QMainWindow):
             self._cancel_receiver_pick()
         for action in self.idle_actions:
             action.setEnabled(not yes)
-        for action in self.actions + [self.run_button, self.tree, self.search, self.page_stack]:
+        for action in self.document_actions + [self.tree, self.page_stack]:
             action.setEnabled(not yes and self.project is not None)
+        for action in self.actions + [self.run_button, self.search]:
+            action.setEnabled(not yes and bool(self.parts))
         if yes or self.project is None:
             self.gate(False)
             for b in [self.undo_btn, self.redo_btn, self.undo_action, self.redo_action]:
@@ -2223,7 +2382,7 @@ class MainWindow(W.QMainWindow):
         ]:
             for w in pair:
                 w.setEnabled(bool(stack))
-        dirty = self.project != self.saved
+        dirty = self.has_unsaved_changes()
         fname = self.project_path.name if self.project_path else self.current_name
         self.doc.setText(
             self.doc.fontMetrics().elidedText(
@@ -2241,7 +2400,9 @@ class MainWindow(W.QMainWindow):
             self.sync_compare()
         self.view.cfg = self.project
         self.view_settings()
-        if not self.result:
+        if not self.parts:
+            self.mark('空白工程  ·  待导入模型', GREY)
+        elif not self.result:
             self.mark(f'等待运行  ·  {RUN_HINT}', GREY)
         elif not valid:
             self.mark('参数已改  ·  图表为上次结果', GOLD)
@@ -2262,6 +2423,7 @@ class MainWindow(W.QMainWindow):
         self.append_log(msg)
 
     def clear_results(self):
+        self.map_ax = None
         self.interval_note.hide()
         for card in self.cards.values():
             card.setText('—')
@@ -2271,13 +2433,20 @@ class MainWindow(W.QMainWindow):
             percent.setText('—')
         for canvas in [self.profile, self.heat]:
             canvas.figure.clear()
-            canvas.figure.text(0.5, 0.5, 'F5', fontsize=25, color='#496273', ha='center', va='center')
+            canvas.figure.text(0.5, 0.5, RUN_HINT if self.parts else shortcut_hint('Ctrl+I'),
+                               fontsize=25, color='#496273', ha='center', va='center')
             canvas.draw_idle()
         self.energy.setText('—')
-        self.contributions.setText('请检查材料和光源位置，再运行仿真')
-        self.hover.setText(f'按 {RUN_HINT} 开始追迹')
-        self.device.setText('等待运行')
-        self.status.setText(f'{len(self.parts)} 个实体   /   {len(self.view.triangles):,} 个三角面')
+        if self.parts:
+            self.contributions.setText('请检查材料和光源位置，再运行仿真')
+            self.hover.setText(f'按 {RUN_HINT} 开始追迹')
+            self.device.setText('等待运行')
+            self.status.setText(f'{len(self.parts)} 个实体   /   {len(self.view.triangles):,} 个三角面')
+        else:
+            self.contributions.setText('导入模型后可运行仿真')
+            self.hover.setText(shortcut_hint('按 Ctrl+I 导入模型'))
+            self.device.setText('等待导入')
+            self.status.setText(shortcut_hint('Ctrl+I 导入模型    /    Ctrl+S 保存空白工程'))
 
     def show_results(self):
         result, cfg = self.result, self.cfg
@@ -2376,7 +2545,10 @@ class MainWindow(W.QMainWindow):
         if self.worker is not None:
             return
         self.failed = False
+        self.error_text = None
         self.worker = Job(task, cfg, path, seeds=seeds)
+        if task == 'import' and is_draft(self.project):
+            self.worker.draft = deepcopy(self.project)
         self.worker.stage.connect(self.stage)
         self.worker.batch_done.connect(self.batch_progress)
         self.worker.finished.connect(self.finish)
@@ -2395,12 +2567,13 @@ class MainWindow(W.QMainWindow):
             '开始任务    '
             + {
                 'simulate': '运行仿真',
+                'new': '新建工程',
                 'import': '导入装配',
                 'open': '打开工程',
             }[task]
         )
-        self.status.setText('首次运行可能需要编译缓存')
-        self.device.setText('正在载入网格…')
+        self.status.setText('首次运行可能需要编译缓存' if task == 'simulate' else '正在准备工程…')
+        self.device.setText('正在新建工程…' if task == 'new' else '正在载入网格…')
         self.mark('处理中  ·  图为上次结果' if self.result else '正在准备…', GOLD)
         self.worker.start()
 
@@ -2427,7 +2600,7 @@ class MainWindow(W.QMainWindow):
                 self.run_button.setText(' 正在停止…')
                 self.run_button.setEnabled(False)
             return
-        if self.project is None:
+        if not self.parts:
             return
         self.commit()
         self.launch('simulate', self.project)
@@ -2449,50 +2622,66 @@ class MainWindow(W.QMainWindow):
             self.progress.hide()
             self.busy(False)
             self.run_button.setText(f' 运行仿真   {RUN_HINT}')
-            self.run_button.setToolTip(f'运行当前工程   {RUN_HINT}')
+            self.run_button.setToolTip(f'运行当前工程   {RUN_HINT}' if self.parts else '请先导入模型或新建带模型的工程')
             self.refresh()
             job.deleteLater()
         if job.problem:
             self.failed = True
             self.error_text = job.problem
             self.device.setText('操作失败')
-            self.status.clear()
-            self.mark('操作失败  ·  图为上次结果' if self.result else '操作失败', GOLD)
-            self.gate(False)
+            self.status.setText('当前工程已保留' if self.project else '请检查文件后重试')
+            self.mark('操作失败  ·  当前工程已保留' if self.project else '操作失败', GOLD)
             self.append_log('操作失败    ' + job.problem[0])
             self.error('无法完成操作', *job.problem)
 
     def error(self, title_text, message, details=''):
-        box = W.QMessageBox(W.QMessageBox.Warning, title_text, '', W.QMessageBox.Ok, self)
-        box.setTextFormat(Qt.PlainText)
-        box.setText(message)
-        if details:
-            box.setDetailedText(details)
-        box.exec_()
+        project_prompt(self, title_text, message, details=details)
+
+    def has_unsaved_changes(self):
+        return self.project is not None and (self.project_path is None or self.project != self.saved)
 
     def confirm(self):
         self.commit()
-        if self.project == self.saved:
+        if not self.has_unsaved_changes():
             return True
-        answer = W.QMessageBox.question(
-            self,
-            '保存光学工程',
-            '当前工程有改动，是否先保存？',
-            W.QMessageBox.Save | W.QMessageBox.Discard | W.QMessageBox.Cancel,
-            W.QMessageBox.Save,
+        answer = project_prompt(
+            self, '保存光学工程', f'是否保存“{self.current_name}”的更改？\n选择“不保存”将丢弃未保存的内容。',
+            kind='save',
         )
-        if answer == W.QMessageBox.Save:
+        if answer == W.QDialogButtonBox.Save:
             return bool(self.save_project())
-        return answer == W.QMessageBox.Discard
+        return answer == W.QDialogButtonBox.Discard
+
+    def prepare_switch(self, task):
+        if self.worker is not None:
+            return False
+        if task == 'import' and is_draft(self.project):
+            # Adding the first model continues the draft, including its save location.
+            self.commit()
+            return True
+        return self.confirm()
+
+    def new_project(self):
+        if self.worker is not None:
+            return
+        dialog = NewProjectDialog(self)
+        try:
+            if dialog.exec_() == W.QDialog.Accepted and self.prepare_switch('new'):
+                self.launch('new', cfg=dict(name=dialog.project_name(), template=dialog.template()))
+        finally:
+            dialog.deleteLater()
 
     def open_project(self):
-        if self.confirm():
-            path, _ = W.QFileDialog.getOpenFileName(self, '打开装配工程或 AI 配方', str(DIALOG_DIR), '装配工程或配方 (*.json)')
-            if path:
-                self.launch('open', path=path)
+        if self.worker is not None:
+            return
+        path, _ = W.QFileDialog.getOpenFileName(
+            self, '打开光学工程或 AI 配方', str(self.last_directory), '光学工程或配方 (*.json)'
+        )
+        if path and self.prepare_switch('open'):
+            self.launch('open', path=path)
 
     def export_ai(self):
-        if self.project is None or self.worker is not None:
+        if not self.parts or self.worker is not None:
             return
         from raylab_ai import project as api
         import uuid
@@ -2513,36 +2702,81 @@ class MainWindow(W.QMainWindow):
             self.error('导出 AI 工程包失败', str(exc))
 
     def import_cad(self, fine=False):
-        if self.confirm():
-            path, _ = W.QFileDialog.getOpenFileName(
-                self,
-                '导入实体装配',
-                str(DIALOG_DIR),
-                '三维装配 (*.step *.stp *.npz);;STEP 实体 (*.step *.stp);;预处理网格 (*.npz)',
-            )
-            if path:
-                self.launch('import', cfg=dict(deflection=0.006, angle=0.12) if fine else None, path=path)
+        if self.worker is not None:
+            return
+        path, _ = W.QFileDialog.getOpenFileName(
+            self, '导入模型到当前工程' if is_draft(self.project) else '从模型创建工程',
+            str(self.last_directory),
+            '三维装配 (*.step *.stp *.npz);;STEP 实体 (*.step *.stp);;预处理网格 (*.npz)',
+        )
+        if path and self.prepare_switch('import'):
+            self.launch('import', cfg=dict(deflection=0.006, angle=0.12) if fine else None, path=path)
 
-    def save_project(self):
-        if self.project is None:
+    def save_as(self):
+        return self.save_project(save_as=True)
+
+    def _save_path(self, save_as):
+        if not save_as and self.project_path is not None:
+            path = self.project_path
+            if (self.file_stamp is not None and path.exists()
+                    and path.stat().st_mtime_ns != self.file_stamp):
+                answer = project_prompt(
+                    self, '工程文件已更改', '磁盘上的工程已被其他程序修改。是否覆盖这些更改？',
+                    kind='overwrite',
+                )
+                if answer != W.QDialogButtonBox.Yes:
+                    return None
+            return path
+        if self.project_path:
+            name = self.project_path.with_name(self.project_path.stem + '_副本.json')
+        else:
+            name = self.last_directory / (self.current_name + '.json')
+        filename, _ = W.QFileDialog.getSaveFileName(
+            self, '工程另存为' if save_as else '保存光学工程', str(name), '光学工程 (*.json)'
+        )
+        if not filename:
+            return None
+        path = Path(filename)
+        if path.suffix.lower() != '.json':
+            # The native picker confirmed only the original name, before adding .json.
+            path = Path(filename + '.json')
+            if path.exists() and project_prompt(
+                self, '确认覆盖', f'“{path.name}”已存在。是否覆盖？', kind='overwrite',
+            ) != W.QDialogButtonBox.Yes:
+                return None
+        return path
+
+    def save_project(self, *, save_as=False):
+        if self.project is None or self.worker is not None:
             return False
         try:
             self.commit()
             from assembly import validate
+            from raylab_ai import schema
 
-            validate(self.project, self.parts)
-            adaptive.settings(self.project)
-            name = str(self.project_path or DIALOG_DIR / '光学工程.json')
-            filename, _ = W.QFileDialog.getSaveFileName(self, '保存装配工程', name, '光学工程 (*.json)')
-            if not filename:
-                return False
-            path = Path(filename)
-            if not path.suffix:
-                path = path.with_suffix('.json')
             doc = deepcopy(self.project)
-            source = Path(doc['cache'])
-            if path.resolve() == source.resolve():
-                raise ValueError('请勿覆盖原始网格。')
+            if is_draft(doc):
+                validate_draft(doc)
+            else:
+                validate(doc, self.parts)
+                adaptive.settings(doc)
+                doc.update(self.file_hardware)
+                schema.validate(doc, 'project')
+                if not Path(doc['cache']).is_file():
+                    raise ValueError('找不到工程的 NPZ 网格，请恢复文件后再保存。')
+            path = self._save_path(save_as)
+            if path is None:
+                return False
+            from materials_dialog import LIBRARY
+            if path.resolve() == LIBRARY.resolve():
+                raise ValueError('请另选文件，避免覆盖个人材料库。')
+            if path.resolve() == self.recipe_path:
+                raise ValueError('请为展开后的工程另选文件，避免覆盖原始 AI 配方。')
+            if self.template:
+                # Keep a template's small mesh beside its JSON, independent of app caches.
+                from project_templates import store_mesh
+                mesh = store_mesh(path.parent.resolve(), self.template, Path(doc['cache']).read_bytes())
+                doc['cache'] = str(mesh)
             for obj, key in project_files(doc):
                 target = Path(obj[key]).resolve()
                 if path.resolve() == target:
@@ -2559,11 +2793,19 @@ class MainWindow(W.QMainWindow):
                 or not stream.commit()
             ):
                 raise OSError(stream.errorString())
+            if self.template:
+                # Relocation changes no optics. Keep undo and solved snapshots in sync.
+                for cfg in (self.project, self.cfg, self.snapshot, *self.undo_stack, *self.redo_stack):
+                    if cfg is not None:
+                        cfg['cache'] = str(mesh)
             self.saved = deepcopy(self.project)
             self.project_path = path
+            self.file_stamp = path.stat().st_mtime_ns
+            self.last_directory = path.parent
             self.current_name = path.stem
             self.refresh()
-            self.mark('已保存  ·  请保留网格和配光文件', BLUE, str(source))
+            self.append_log(f'已保存工程    {path}')
+            self.mark('已保存  ·  请保留网格和配光文件' if self.parts else '已保存  ·  待导入模型', BLUE, str(path))
             return True
         except Exception as exc:
             self.error('工程保存失败', str(exc))
@@ -2592,10 +2834,11 @@ class MainWindow(W.QMainWindow):
             path = Path(filename)
             if not path.suffix:
                 path = path.with_suffix('.' + ext)
-            if any(path.resolve() == Path(obj[key]).resolve() for obj, key in project_files(self.cfg)) or (
-                self.project_path and path.resolve() == self.project_path.resolve()
-            ):
-                raise ValueError('请另选文件，避免覆盖网格、配光或工程参数。')
+            from materials_dialog import LIBRARY
+            if (path.resolve() in (self.recipe_path, LIBRARY.resolve())
+                    or any(path.resolve() == Path(obj[key]).resolve() for obj, key in project_files(self.cfg))
+                    or (self.project_path and path.resolve() == self.project_path.resolve())):
+                raise ValueError('请另选文件，避免覆盖个人材料库、网格、配光、配方或工程参数。')
             arr, unit = field(self.result, mode)
             horiz, vert = axes_of(self.cfg)
             if fmt == 'surface':

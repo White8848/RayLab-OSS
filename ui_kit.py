@@ -77,6 +77,7 @@ QLabel#notice {background:#fff7e8; padding:7px; color:#875417; font-size:12px; b
 
 # Each symbol has a contour, a shaded face, and an optional accent.
 ART = {
+    'new': ('M4 2h10l5 5v4M4 2v20h7M14 2v6h5M17 13v9M12.5 17.5h9', 'M4 2h10l5 5v4h-9v11H4z', 'M14 2v6h5z'),
     'logo': ('M2 17L10 3h4l8 14-10 5z M2 17l10-4 10 4M12 13V4', 'M2 17L10 3h2v10z', 'M12 22l10-5-10-4z'),
     'open': ('M2 18V5h8l2 2h8v4M2 19l3-9h17l-3 9z', 'M2 19l3-9h17l-3 9z', 'M2 9V5h8l2 2H2z'),
     'save': (

@@ -259,6 +259,8 @@ class ReceiverOverlayTests(unittest.TestCase):
         self.enterContext(patch.object(w, 'confirm', return_value=True))
         self.enterContext(patch.object(w, 'store_layout'))
         self.addCleanup(w.close)
+        # Drain the map's queued draw while its parent is still alive.
+        self.addCleanup(self.app.processEvents)
         parts = [_box('plate', (-2, -2, 1), (2, 2, 2))]
         cfg = default_project()
         cfg.update(axis='+Z', detector=[0., 0., 5.], source=[3., 0., 0.], width=6., roi=2.,
@@ -311,6 +313,7 @@ class ReceiverOverlayTests(unittest.TestCase):
         self.enterContext(patch.object(w, 'confirm', return_value=True))
         self.enterContext(patch.object(w, 'store_layout'))
         self.addCleanup(w.close)
+        self.addCleanup(self.app.processEvents)
         parts = [_box('plate', (-2, -2, 1), (2, 2, 2))]
         cfg = default_project()
         cfg.update(axis='+Z', detector=[0., 0., 5.], width=6., roi=2., pixels=11,

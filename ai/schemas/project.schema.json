@@ -52,6 +52,39 @@
             "type": "string",
             "minLength": 1
           },
+          "library_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "optical_ref": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 60,
+                "not": {
+                  "pattern": "[^a-z0-9-]"
+                }
+              },
+              "rgb_nm": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 400,
+                  "maximum": 700
+                },
+                "minItems": 3,
+                "maxItems": 3
+              }
+            },
+            "required": [
+              "id",
+              "rgb_nm"
+            ],
+            "additionalProperties": false
+          },
           "parent": {
             "type": "integer",
             "minimum": -1

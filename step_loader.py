@@ -259,6 +259,10 @@ def load_cache(path):
     with np.load(path, allow_pickle=False) as data:
         parts = []
         names, boxes, volumes = data["names"], data["bbox"], data["volume"]
+        if (names.ndim != 1 or boxes.shape != (len(names), 2, 3)
+                or boxes.dtype.kind not in 'fiu' or not np.isfinite(boxes).all()
+                or np.any(boxes[:, 0] > boxes[:, 1])):
+            raise ValueError("网格包围盒无效，请检查 NPZ 文件或重新导入 STEP。")
         optional = {k: data[k] for k in ("centroid", "patched", "mesh_volume") if k in data.files}
         for i, name in enumerate(names):
             mesh = np.ascontiguousarray(data[f"mesh{i}"], dtype=np.float32)

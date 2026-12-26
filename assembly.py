@@ -231,7 +231,7 @@ def project_stats(cfg, img, parts=None, *, notes=None):
     return roi_stats(img, cfg['width'], cfg['roi'], face_mask=selected)
 
 
-def roi_stats(img, width, radius, *, face_mask=None):
+def roi_stats(img, width, radius, *, face_mask=None, include_tiles=False):
     # Integrate over approximately 1 mm square tiles. The mask is applied at
     # subcell centres, and edge tiles with only a sliver inside the ROI are omitted.
     n = img.shape[0]
@@ -277,6 +277,7 @@ def roi_stats(img, width, radius, *, face_mask=None):
             edge=float(outer.mean()) if outer.size else 0.0,
             tile_mm=width / tiles,
             tiles=int(len(values)),
+            **({'tile_values': values} if include_tiles else {}),
         ),
         mask,
     )

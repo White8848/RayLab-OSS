@@ -1,6 +1,7 @@
 """Drive the assembly context menus without a display or modal dialogs."""
 import os
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -103,7 +104,57 @@ class ContextMenuTests(unittest.TestCase):
             items = self.menu(part, 1)
             self.assertIs(items.get(f'面接收器（{reason}）'), False)
             self.assertNotIn('设为面接收器…', items)
+            self.assertNotIn('曲面自动优化…', items)
         self.assertEqual(self.edits, [])
+
+    def test_optimizing_a_face_does_not_reassign_receiver_selection(self):
+        w = self.window
+        with patch.object(w, 'optimize_face') as show:
+            self.menu(1, 3, '曲面自动优化…')
+            show.assert_called_once_with(1, 3)
+            show.reset_mock()
+            w.start_optimization_pick()
+            self.assertIn('优化', w.view_info.text())
+            w.view.receiverPicked.emit(0, 2)
+            show.assert_called_once_with(0, 2)
+            self.assertFalse(w.view.receiver_mode)
+            w.start_optimization_pick()
+            w.cancel_pick.activated.emit()
+            self.assertFalse(w.picking_optimization)
+            w._start_receiver_pick()
+            w.view.receiverPicked.emit(1, 3)
+            self.assertEqual(self.edits, [('face_receiver', 1, 3, False)])
+            self.assertEqual(show.call_count, 1)
+
+    def test_stopping_a_search_discards_even_a_late_result(self):
+        from plane_dialog import PlaneDialog
+        w = self.window
+        dialog = PlaneDialog(w.project, w.parts, 0, 7, w)
+        self.addCleanup(dialog.deleteLater)
+        started, release = Event(), Event()
+
+        def search(*args, cancelled, **kwargs):
+            started.set()
+            release.wait(5)
+            return ('completed', cancelled())
+
+        with patch('plane_dialog.optimize', side_effect=search):
+            dialog.start()
+            job = dialog.worker
+            try:
+                self.assertTrue(started.wait(3))
+                dialog.reject()
+                self.assertFalse(dialog.run_button.isEnabled())
+            finally:
+                release.set()
+                self.assertTrue(job.wait(5000))
+            self.assertEqual(job.result, ('completed', True))
+            self.app.processEvents()
+            self.assertIsNone(dialog.worker)
+            self.assertIsNone(dialog.variant)
+            self.assertFalse(dialog.save_button.isEnabled())
+            self.assertTrue(dialog.run_button.isEnabled())
+            self.assertIn('已停止', dialog.status.text())
 
     def test_busy_blocks_menu_and_selection(self):
         with patch.object(self.window, 'worker', object()):

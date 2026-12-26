@@ -12,6 +12,43 @@ from app_paths import APP_DIR, DIALOG_DIR, USER_DIR, WORK_DIR
 TEST = '--self-test' in sys.argv
 
 
+def check_project_materials(win):
+    """Check the installed files without importing into a user's personal library."""
+    from tempfile import TemporaryDirectory
+    from material_import_dialog import MaterialImportDialog
+    from material_library import load_library, save_library
+    from materials_dialog import MaterialDialog, PRESETS, PUBLIC, PUBLIC_GROUPS
+    from open_materials import CATALOG, DEFAULT_RGB
+    from optical_sampling_dialog import OpticalSamplingDialog
+    from project_dialog import NewProjectDialog
+    from project_templates import create_project
+    from raylab_ai import project
+
+    with TemporaryDirectory(dir=WORK_DIR) as tmp:
+        folder = Path(tmp)
+        if NewProjectDialog(win).template() != 'blank':
+            return False
+        cfg = create_project('plate', directory=folder)
+        dialog = MaterialDialog(cfg, 0, win)
+        sample = CATALOG['pmma-mitsubishi']
+        dialog.tree.setCurrentItem(dialog.items['public', sample.name])
+        cfg['materials'][0] = dialog.values()
+        if cfg['materials'][0]['spectral'] != sample.material()['spectral']:
+            return False
+        project.check(cfg)
+        preview = OpticalSamplingDialog(sample, DEFAULT_RGB, dialog)
+        if preview.wavelengths() != DEFAULT_RGB:
+            return False
+        for ext in ('json', 'csv'):
+            path = folder / ('materials.' + ext)
+            save_library(path, PUBLIC)
+            if load_library(path) != PUBLIC:
+                return False
+        imported = MaterialImportDialog(load_library(path), {}, path, dialog)
+        return (len(PUBLIC) == 47 and len(PUBLIC_GROUPS['光学塑料']) == 16 and
+                len(PRESETS) == 15 and imported.selected_entries() == PUBLIC)
+
+
 def main():
     WORK_DIR.mkdir(parents=True, exist_ok=True)
     os.chdir(DIALOG_DIR)
@@ -55,8 +92,12 @@ def main():
             raise RuntimeError('无法切换工作页')
     report = {
         'empty_workspace': win.project is None and win.worker is None and not win.failed,
+        'new_enabled': win.new_button.isEnabled() and win.new_action.isEnabled(),
+        'start_page': not win.start_page.isHidden() and win.start_page.new_button.isEnabled(),
         'open_enabled': win.open_button.isEnabled(),
         'import_enabled': win.import_button.isEnabled(),
+        'materials_enabled': win.material_button.isEnabled() and win.material_action.isEnabled(),
+        'offline_materials_and_project': check_project_materials(win),
         'run_disabled': not win.run_button.isEnabled(),
         'save_disabled': not win.save_button.isEnabled(),
     }

@@ -16,6 +16,14 @@ RayLab 自有代码使用 GNU General Public License version 3 only（`GPL-3.0-o
 
 Windows 版运行库位于 `runtime/`，Mac 应用内位于 `Contents/Resources/python/`。Python 包的版本、授权信息和随附声明可在 `site-packages` 下相应的 `.dist-info` 目录中查看。重新分发安装包时，请一并检查实际包含的库、字体、插件和运行时的许可文件。
 
+## 公开光学数据
+
+[RefractiveIndex.INFO 光学常数数据库](https://github.com/polyanskiy/refractiveindex.info-database/tree/e6d15e364f70de1cad8a96a20f75689f2fba8b21) 由 Mikhail N. Polyanskiy 维护，数据采用 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)。数据库论文为 [Polyanskiy, Scientific Data 11, 94 (2024)](https://doi.org/10.1038/s41597-023-02898-2)。
+
+RayLab 收录 47 条记录的可见光数据。每条记录的原始 YAML 路径、样品、作者或厂商、年份及色散参数保存在 `optical_data.py`。材料库的来源链接指向固定版本中的对应文件，包含原作者和参考文献。塑料数据包括 [Zhang 等的复折射率测量](https://doi.org/10.1364/AO.383831) 和 [Sultanova 等的光学聚合物数据](https://refractiveindex.info/?shelf=organic&book=poly_methyl_methacrylate&page=Sultanova)。研究引用请同时标注数据库与具体数据来源。
+
+重新生成数据时，使用安装了 PyYAML 的开发环境，下载[固定版本的源码包](https://codeload.github.com/polyanskiy/refractiveindex.info-database/zip/e6d15e364f70de1cad8a96a20f75689f2fba8b21)，运行 `python packaging/optical_catalog.py FILE.zip`。应用运行时无需 PyYAML 或网络连接。
+
 ## 构建工具与可选加速
 
 Windows 构建使用 [Zig](https://ziglang.org/) 和 [NSIS](https://nsis.sourceforge.io/)。GPU 构建另用 [NVIDIA CUDA 和 NVRTC](https://developer.nvidia.com/cuda-toolkit) 及 [OptiX 头文件](https://github.com/NVIDIA/optix-dev)。下载来源和校验值记录在 [windows_inputs.py](https://github.com/White8848/RayLab-OSS/blob/main/packaging/windows_inputs.py)。macOS 构建使用 Apple 的 Xcode 与 Metal 工具。工具包和设备驱动各自的授权条款独立于 RayLab 的许可证。
