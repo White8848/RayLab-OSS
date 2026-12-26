@@ -11,9 +11,9 @@ RayLab is a desktop and command-line tool for non-sequential Monte Carlo ray tra
 | Platform | Installer | How to install | Checksum |
 | --- | --- | --- | --- |
 | Windows x64 | [Download EXE](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.6/RayLab-0.1.0-beta.6-windows-x64-setup.exe) | Run the installer and open **RayLab Beta** from Start. | [SHA-256](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.6/RayLab-0.1.0-beta.6-windows-x64-setup.exe.sha256) |
-| macOS 14 or later, Apple silicon | [Download DMG](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.6/RayLab-0.1.0-beta.6-macOS-arm64.dmg) | Open the disk image and drag **RayLab** to Applications. Experimental Metal acceleration requires M4 or newer. | [SHA-256](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.6/RayLab-0.1.0-beta.6-macOS-arm64.dmg.sha256) |
+| macOS 14 or later, Apple silicon | [Beta 6 release status](https://github.com/White8848/RayLab-OSS/releases/tag/v0.1.0-beta.6) | Waiting for a hosted Mac runner. The DMG will be linked here after verification. | — |
 
-The Windows installer is unsigned. The Mac app has an ad hoc signature and has not been notarized by Apple. Your system may block the first launch. Compare the SHA-256 digest with the value on the [release page](https://github.com/White8848/RayLab-OSS/releases/tag/v0.1.0-beta.6) before installing.
+The Windows installer is unsigned. Your system may block the first launch. Compare the SHA-256 digest with the value on the [release page](https://github.com/White8848/RayLab-OSS/releases/tag/v0.1.0-beta.6) before installing.
 
 ## Create a project
 
