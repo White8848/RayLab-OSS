@@ -1,0 +1,185 @@
+{
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "enum": [
+        "2.0"
+      ]
+    },
+    "project": {
+      "type": "string",
+      "minLength": 1
+    },
+    "objective": {
+      "enum": [
+        "maximize_uniformity",
+        "maximize_brightness"
+      ]
+    },
+    "constraints": {
+      "type": "object",
+      "properties": {
+        "min_brightness_cd_m2": {
+          "type": "number",
+          "minimum": 0
+        },
+        "min_wall_thickness_mm": {
+          "type": "number",
+          "minimum": 0.01
+        },
+        "max_center_error": {
+          "type": "number",
+          "minimum": 0
+        },
+        "min_efficiency": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "variables": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "number"
+        },
+        "minItems": 1,
+        "maxItems": 256
+      },
+      "minProperties": 1,
+      "maxProperties": 32
+    },
+    "algorithm": {
+      "enum": [
+        "sculpt",
+        "bayes",
+        "latin"
+      ]
+    },
+    "sculpt_span_mm": {
+      "type": "number",
+      "minimum": 0.001,
+      "maximum": 100
+    },
+    "preview_rays": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100000000
+    },
+    "preview_factor": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 64
+    },
+    "iterations": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100
+    },
+    "population": {
+      "type": "integer",
+      "minimum": 2,
+      "maximum": 512
+    },
+    "screen_rays": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100000000
+    },
+    "seed": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    },
+    "verification": {
+      "type": "object",
+      "properties": {
+        "seeds": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "minItems": 2,
+          "maxItems": 16,
+          "uniqueItems": true
+        },
+        "auto_mode": {
+          "enum": [
+            "fixed",
+            "adaptive"
+          ]
+        },
+        "auto_batch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000000
+        },
+        "auto_min": {
+          "type": "integer",
+          "minimum": 6,
+          "maximum": 1000
+        },
+        "auto_max": {
+          "type": "integer",
+          "minimum": 6,
+          "maximum": 1000
+        },
+        "auto_uniformity": {
+          "type": "number",
+          "minimum": 0.0001,
+          "maximum": 100,
+          "description": "percentage points"
+        },
+        "auto_brightness": {
+          "type": "number",
+          "minimum": 0.0001,
+          "maximum": 100,
+          "description": "%"
+        }
+      },
+      "required": [
+        "seeds"
+      ],
+      "additionalProperties": false
+    },
+    "finalists": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 16
+    },
+    "backend": {
+      "enum": [
+        "cpu",
+        "cuda",
+        "optix",
+        "metal",
+        "auto"
+      ]
+    },
+    "search_seed": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    },
+    "$schema": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "schema_version",
+    "project",
+    "variables",
+    "screen_rays",
+    "seed"
+  ],
+  "additionalProperties": false,
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RayLab task v2"
+}

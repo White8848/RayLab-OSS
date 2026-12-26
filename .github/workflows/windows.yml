@@ -1,0 +1,67 @@
+name: Build Windows x64 installer
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      NUMBA_NUM_THREADS: '3'
+      QT_QPA_PLATFORM: offscreen
+      # Package the same source bytes on both platforms.
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Fetch pinned build inputs and runtime wheels
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python packaging/windows_inputs.py
+          python -m pip download --only-binary=:all: --require-hashes -r packaging/wheels.lock -d work/release/wheels
+          python -m pip install --no-index --find-links work/release/wheels --require-hashes -r packaging/wheels.lock
+      - name: Compile CPU, CUDA, OptiX, launcher and host reference
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:ZIG_EXE = (Resolve-Path work/compiler/ziglang/zig.exe).Path
+          python build.py all
+          python packaging/build_metal.py
+      - name: Test CPU transport, reference kernels and desktop UI
+        env:
+          RAYLAB_TEST_REQUIRE_REFERENCE: '1'
+          RAYLAB_TEST_ASSEMBLY_BACKEND: cpu
+        run: python -m unittest discover -s tests -v
+      - name: Build installer and test installation, simulation and removal
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (!(Test-Path $nsis)) { choco install nsis -y --no-progress }
+          python packaging/stage.py work/release work/release/stage
+          $stage = (Resolve-Path work/release/stage).Path
+          $out = (New-Item -Type Directory -Path dist -Force).FullName
+          $version = (Select-String -Path packaging/setup.nsi -Pattern '^!define VERSION "(.+)"$').Matches[0].Groups[1].Value
+          $name = "RayLab-$version-windows-x64-setup.exe"
+          $file = Join-Path $out $name
+          & $nsis /V2 "/DSTAGE=$stage" "/DOUTPUT=$file" packaging/setup.nsi
+          python packaging/windows_check.py "$file"
+          $hash = (Get-FileHash -Algorithm SHA256 $file).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText("$file.sha256", "$hash  $name`n", [Text.Encoding]::ASCII)
+          Write-Output "$hash  $name"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: RayLab-windows-x64
+          path: dist/RayLab-*-windows-x64-setup.exe*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3

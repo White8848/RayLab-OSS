@@ -1,0 +1,289 @@
+{
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "enum": [
+        "2.0"
+      ]
+    },
+    "extends": {
+      "type": "string",
+      "minLength": 1
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "roles": {
+      "type": "object",
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "string",
+            "minLength": 1
+          },
+          {
+            "type": "integer",
+            "minimum": 0
+          }
+        ]
+      }
+    },
+    "geometry": {
+      "type": "object",
+      "properties": {
+        "step": {
+          "type": "string",
+          "minLength": 1
+        },
+        "part": {
+          "type": "string",
+          "minLength": 1
+        },
+        "solid": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "shape": {
+          "enum": [
+            "frustum",
+            "prism",
+            "profile",
+            "asphere",
+            "freeform"
+          ]
+        },
+        "radius_v_mm": {
+          "type": "number",
+          "minimum": 0.005
+        },
+        "local_deflection_mm": {
+          "type": "number",
+          "minimum": 0.0001,
+          "maximum": 1
+        },
+        "local_angle_rad": {
+          "type": "number",
+          "minimum": 0.01,
+          "maximum": 1
+        },
+        "rotation_deg": {
+          "type": "number",
+          "minimum": -360,
+          "maximum": 360
+        },
+        "control": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "minItems": 4,
+            "maxItems": 25
+          },
+          "minItems": 4,
+          "maxItems": 25
+        },
+        "radius_mm": {
+          "type": "number",
+          "minimum": 0.005
+        },
+        "height_mm": {
+          "type": "number"
+        },
+        "center_mm": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "thickness_mm": {
+          "type": "number",
+          "minimum": 0.05
+        },
+        "min_wall_mm": {
+          "type": "number",
+          "minimum": 0.01
+        },
+        "flat_fraction": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "deflection_mm": {
+          "type": "number",
+          "minimum": 0.0001,
+          "maximum": 1
+        },
+        "angle_rad": {
+          "type": "number",
+          "minimum": 0.01,
+          "maximum": 1
+        },
+        "gap_mm": {
+          "type": "number",
+          "minimum": 0
+        },
+        "power": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 6
+        },
+        "length_mm": {
+          "type": "number",
+          "minimum": 0.01
+        },
+        "profile": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "minItems": 2,
+          "maxItems": 64
+        },
+        "rows": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "columns": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "pitch_mm": {
+          "type": "number",
+          "minimum": 0.001
+        }
+      },
+      "required": [
+        "step",
+        "part",
+        "center_mm",
+        "radius_mm",
+        "height_mm",
+        "thickness_mm"
+      ],
+      "additionalProperties": false
+    },
+    "overrides": {
+      "type": "object",
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "string",
+            "minLength": 1
+          },
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3
+          }
+        ]
+      }
+    },
+    "solver": {
+      "type": "object",
+      "properties": {
+        "rays": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000000
+        },
+        "seed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "auto_mode": {
+          "enum": [
+            "fixed",
+            "adaptive"
+          ]
+        },
+        "auto_batch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000000
+        },
+        "auto_min": {
+          "type": "integer",
+          "minimum": 6,
+          "maximum": 1000
+        },
+        "auto_max": {
+          "type": "integer",
+          "minimum": 6,
+          "maximum": 1000
+        },
+        "auto_uniformity": {
+          "type": "number",
+          "minimum": 0.0001,
+          "maximum": 100,
+          "description": "percentage points"
+        },
+        "auto_brightness": {
+          "type": "number",
+          "minimum": 0.0001,
+          "maximum": 100,
+          "description": "%"
+        },
+        "backend": {
+          "enum": [
+            "cpu",
+            "cuda",
+            "optix",
+            "metal",
+            "auto"
+          ]
+        },
+        "strict_backend": {
+          "type": "boolean"
+        },
+        "cpu_threads": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 256
+        },
+        "gpu_device": {
+          "type": "integer",
+          "minimum": -1
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "$schema": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "schema_version",
+    "extends"
+  ],
+  "additionalProperties": false,
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RayLab recipe v2"
+}

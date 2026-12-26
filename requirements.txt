@@ -1,0 +1,6 @@
+numpy==1.26.4
+matplotlib==3.9.2
+PyQt5==5.15.10
+numba==0.60.0
+cadquery-ocp-novtk==8.0.1.1.0
+jsonschema==4.23.0

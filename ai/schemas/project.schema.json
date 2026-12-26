@@ -1,0 +1,896 @@
+{
+  "type": "object",
+  "properties": {
+    "cache": {
+      "type": "string",
+      "minLength": 1
+    },
+    "materials": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "loading": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1000,
+            "description": "‰"
+          },
+          "ior": {
+            "type": "number",
+            "minimum": 1,
+            "maximum": 10
+          },
+          "rho": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "specular": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "mu_s": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100000.0,
+            "description": "mm⁻¹ at 3‰"
+          },
+          "mu_a": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100000.0,
+            "description": "mm⁻¹"
+          },
+          "g": {
+            "type": "number",
+            "minimum": -0.999,
+            "maximum": 0.999
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "parent": {
+            "type": "integer",
+            "minimum": -1
+          },
+          "interface": {
+            "enum": [
+              "ideal",
+              "fresnel"
+            ]
+          },
+          "kind": {
+            "enum": [
+              "glass",
+              "opaque",
+              "ignore"
+            ]
+          },
+          "roughness": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 45,
+            "description": "RMS °"
+          },
+          "curve": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "minItems": 0,
+            "maxItems": 4096
+          },
+          "spectral": {
+            "type": "object",
+            "properties": {
+              "R": {
+                "type": "object",
+                "properties": {
+                  "loading": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1000,
+                    "description": "‰"
+                  },
+                  "ior": {
+                    "type": "number",
+                    "minimum": 1,
+                    "maximum": 10
+                  },
+                  "rho": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "specular": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "mu_s": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100000.0,
+                    "description": "mm⁻¹ at 3‰"
+                  },
+                  "mu_a": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100000.0,
+                    "description": "mm⁻¹"
+                  },
+                  "g": {
+                    "type": "number",
+                    "minimum": -0.999,
+                    "maximum": 0.999
+                  }
+                },
+                "required": [],
+                "additionalProperties": false
+              },
+              "G": {
+                "type": "object",
+                "properties": {
+                  "loading": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1000,
+                    "description": "‰"
+                  },
+                  "ior": {
+                    "type": "number",
+                    "minimum": 1,
+                    "maximum": 10
+                  },
+                  "rho": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "specular": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "mu_s": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100000.0,
+                    "description": "mm⁻¹ at 3‰"
+                  },
+                  "mu_a": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100000.0,
+                    "description": "mm⁻¹"
+                  },
+                  "g": {
+                    "type": "number",
+                    "minimum": -0.999,
+                    "maximum": 0.999
+                  }
+                },
+                "required": [],
+                "additionalProperties": false
+              },
+              "B": {
+                "type": "object",
+                "properties": {
+                  "loading": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1000,
+                    "description": "‰"
+                  },
+                  "ior": {
+                    "type": "number",
+                    "minimum": 1,
+                    "maximum": 10
+                  },
+                  "rho": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "specular": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "mu_s": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100000.0,
+                    "description": "mm⁻¹ at 3‰"
+                  },
+                  "mu_a": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100000.0,
+                    "description": "mm⁻¹"
+                  },
+                  "g": {
+                    "type": "number",
+                    "minimum": -0.999,
+                    "maximum": 0.999
+                  }
+                },
+                "required": [],
+                "additionalProperties": false
+              }
+            },
+            "required": [],
+            "additionalProperties": false
+          },
+          "surfaces": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "mode": {
+                  "enum": [
+                    "interface",
+                    "coat"
+                  ]
+                },
+                "selector": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "enum": [
+                        "cad",
+                        "all",
+                        "triangle",
+                        "plane",
+                        "smooth"
+                      ]
+                    },
+                    "id": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "seed": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "tag": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "angle": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 180
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "additionalProperties": false
+                },
+                "rho": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "specular": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "roughness": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 45,
+                  "description": "RMS °"
+                },
+                "curve": {
+                  "type": "array",
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 2,
+                    "maxItems": 2
+                  },
+                  "minItems": 0,
+                  "maxItems": 4096
+                }
+              },
+              "required": [
+                "mode",
+                "selector"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 0
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "rho",
+          "specular",
+          "mu_s",
+          "mu_a",
+          "ior",
+          "g"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 1
+    },
+    "source": {
+      "type": "array",
+      "items": {
+        "type": "number"
+      },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "mcd": {
+      "type": "array",
+      "items": {
+        "type": "number",
+        "minimum": 0
+      },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "rotation": {
+      "type": "number"
+    },
+    "led_size": {
+      "type": "number",
+      "minimum": 0
+    },
+    "exponent": {
+      "type": "number",
+      "minimum": 0.01,
+      "maximum": 100
+    },
+    "enabled": {
+      "type": "boolean"
+    },
+    "tilt": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 180
+    },
+    "azimuth": {
+      "type": "number"
+    },
+    "source_mode": {
+      "enum": [
+        "cosine",
+        "angular",
+        "rays"
+      ]
+    },
+    "angle_csv": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source_medium": {
+      "type": "integer",
+      "minimum": -1
+    },
+    "angle_policy": {
+      "enum": [
+        "strict",
+        "zero",
+        "hold"
+      ]
+    },
+    "angle_flux_lm": {
+      "anyOf": [
+        {
+          "type": "number",
+          "minimum": 0
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "ray_csv": {
+      "type": "string",
+      "minLength": 1
+    },
+    "ray_flux_lm": {
+      "type": "number",
+      "minimum": 0
+    },
+    "die_layout": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "number"
+        },
+        "minItems": 4,
+        "maxItems": 4
+      },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "rays": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100000000
+    },
+    "seed": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    },
+    "auto_mode": {
+      "enum": [
+        "fixed",
+        "adaptive"
+      ]
+    },
+    "auto_batch": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100000000
+    },
+    "auto_min": {
+      "type": "integer",
+      "minimum": 6,
+      "maximum": 1000
+    },
+    "auto_max": {
+      "type": "integer",
+      "minimum": 6,
+      "maximum": 1000
+    },
+    "auto_uniformity": {
+      "type": "number",
+      "minimum": 0.0001,
+      "maximum": 100,
+      "description": "percentage points"
+    },
+    "auto_brightness": {
+      "type": "number",
+      "minimum": 0.0001,
+      "maximum": 100,
+      "description": "%"
+    },
+    "backend": {
+      "enum": [
+        "cpu",
+        "cuda",
+        "optix",
+        "metal",
+        "auto"
+      ]
+    },
+    "strict_backend": {
+      "type": "boolean"
+    },
+    "cpu_threads": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 256
+    },
+    "gpu_device": {
+      "type": "integer",
+      "minimum": -1
+    },
+    "extra_sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "mcd": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "minimum": 0
+            },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "rotation": {
+            "type": "number"
+          },
+          "led_size": {
+            "type": "number",
+            "minimum": 0
+          },
+          "exponent": {
+            "type": "number",
+            "minimum": 0.01,
+            "maximum": 100
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "tilt": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 180
+          },
+          "azimuth": {
+            "type": "number"
+          },
+          "source_mode": {
+            "enum": [
+              "cosine",
+              "angular",
+              "rays"
+            ]
+          },
+          "angle_csv": {
+            "type": "string",
+            "minLength": 1
+          },
+          "source_medium": {
+            "type": "integer",
+            "minimum": -1
+          },
+          "angle_policy": {
+            "enum": [
+              "strict",
+              "zero",
+              "hold"
+            ]
+          },
+          "angle_flux_lm": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ray_csv": {
+            "type": "string",
+            "minLength": 1
+          },
+          "ray_flux_lm": {
+            "type": "number",
+            "minimum": 0
+          },
+          "die_layout": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 4,
+              "maxItems": 4
+            },
+            "minItems": 3,
+            "maxItems": 3
+          }
+        },
+        "required": [
+          "source",
+          "mcd"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 0
+    },
+    "axis": {
+      "enum": [
+        "+X",
+        "+Y",
+        "+Z",
+        "-X",
+        "-Y",
+        "-Z"
+      ]
+    },
+    "detector": {
+      "type": "array",
+      "items": {
+        "type": "number"
+      },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "width": {
+      "type": "number",
+      "minimum": 0
+    },
+    "roi": {
+      "type": "number",
+      "minimum": 0
+    },
+    "angle": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 90
+    },
+    "pixels": {
+      "type": "integer",
+      "minimum": 3,
+      "maximum": 2048
+    },
+    "max_bounces": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1024
+    },
+    "cutoff": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "roi_mode": {
+      "enum": [
+        "face",
+        "circle"
+      ]
+    },
+    "roi_face": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "part": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sight": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "axis": {
+              "enum": [
+                "+X",
+                "+Y",
+                "+Z",
+                "-X",
+                "-Y",
+                "-Z"
+              ]
+            },
+            "plane": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "enabled",
+            "axis",
+            "plane"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "id",
+        "part"
+      ],
+      "additionalProperties": false
+    },
+    "incident_face": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "part": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "id",
+        "part"
+      ],
+      "additionalProperties": false
+    },
+    "extra_incident_faces": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "part": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "id",
+          "part"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 0,
+      "maxItems": 511
+    },
+    "watch_faces": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "part": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "id",
+          "part",
+          "name"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 0,
+      "maxItems": 512
+    },
+    "contacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "a": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "b": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "mode": {
+            "enum": [
+              "air",
+              "bonded"
+            ]
+          }
+        },
+        "required": [
+          "a",
+          "b",
+          "mode"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 0,
+      "maxItems": 1024
+    },
+    "aux_screen": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "center": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "width": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "name",
+        "center",
+        "width"
+      ],
+      "additionalProperties": false
+    },
+    "lt_reference": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "receiver": {
+          "type": "string",
+          "minLength": 1
+        },
+        "resolution": {
+          "enum": [
+            "0.125",
+            "native",
+            "1"
+          ]
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "camera": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "distance": {
+          "type": "number"
+        },
+        "diameter": {
+          "type": "number"
+        },
+        "u": {
+          "type": "number"
+        },
+        "v": {
+          "type": "number"
+        },
+        "focal": {
+          "type": "number"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "$schema": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "cache",
+    "materials",
+    "source",
+    "mcd",
+    "led_size",
+    "rotation",
+    "axis",
+    "detector",
+    "width",
+    "roi",
+    "angle",
+    "pixels",
+    "rays",
+    "max_bounces",
+    "seed"
+  ],
+  "additionalProperties": false,
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RayLab project v2"
+}
