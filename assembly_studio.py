@@ -2768,21 +2768,24 @@ class MainWindow(W.QMainWindow):
             if path is None:
                 return False
             from materials_dialog import LIBRARY
-            if path.resolve() == LIBRARY.resolve():
+            # Match the canonical parent used when the project is reopened.
+            # On macOS /var may be a link to /private/var.
+            destination = path.resolve()
+            if destination == LIBRARY.resolve():
                 raise ValueError('请另选文件，避免覆盖个人材料库。')
-            if path.resolve() == self.recipe_path:
+            if destination == self.recipe_path:
                 raise ValueError('请为展开后的工程另选文件，避免覆盖原始 AI 配方。')
             if self.template:
                 # Keep a template's small mesh beside its JSON, independent of app caches.
                 from project_templates import store_mesh
-                mesh = store_mesh(path.parent.resolve(), self.template, Path(doc['cache']).read_bytes())
+                mesh = store_mesh(destination.parent, self.template, Path(doc['cache']).read_bytes())
                 doc['cache'] = str(mesh)
             for obj, key in project_files(doc):
                 target = Path(obj[key]).resolve()
-                if path.resolve() == target:
+                if destination == target:
                     raise ValueError('请选择其他文件，避免覆盖工程输入。')
                 try:
-                    obj[key] = os.path.relpath(target, path.parent)
+                    obj[key] = os.path.relpath(target, destination.parent)
                 except ValueError:
                     obj[key] = str(target)
             data = json.dumps(doc, indent=2, ensure_ascii=False, allow_nan=False).encode('utf-8')

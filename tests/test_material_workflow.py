@@ -262,6 +262,7 @@ class MaterialWorkflowTests(unittest.TestCase):
         path = self.root / '工程.json'
         self.choose_file.return_value = (str(path), '')
         self.assertTrue(w.save_project())
+        self.assertEqual(project.read(path)['cache'], Path(cfg['cache']).name)
         save_library(self.path, {source: dict(kind='glass', ior=1.53)})
         reopened = project.open_flat(path)
         project.check(reopened)
