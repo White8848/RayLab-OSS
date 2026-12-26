@@ -8,14 +8,14 @@ RayLab 是一款用于照明设计的**非序列蒙特卡洛光线追迹**工具
 
 [RayLab 0.1.0 Beta 6 发布说明](https://github.com/White8848/RayLab-OSS/releases/tag/v0.1.0-beta.6) · [所有版本](https://github.com/White8848/RayLab-OSS/releases)
 
-Windows 安装包包含 Python、Qt、STEP 导入组件、CPU 内核与[离线材料库](#材料库与导入导出)。安装后可直接[新建工程](#新建和保存工程)，选择透光平板或 45° 反射镜试跑。
+两个安装包都包含 Python、Qt、STEP 导入组件、CPU 内核与[离线材料库](#材料库与导入导出)。安装后可直接[新建工程](#新建和保存工程)，选择透光平板或 45° 反射镜试跑。
 
 | 系统 | 下载安装包 | 安装与启动 | 校验文件 |
 | --- | --- | --- | --- |
 | Windows x64 | **[下载 Windows 版（EXE）](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.6/RayLab-0.1.0-beta.6-windows-x64-setup.exe)** | 运行安装程序，从开始菜单打开 **RayLab Beta**。 | [SHA-256](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.6/RayLab-0.1.0-beta.6-windows-x64-setup.exe.sha256) |
-| macOS 14 及以上 · Apple 芯片 | [查看 Beta 6 发布进度](https://github.com/White8848/RayLab-OSS/releases/tag/v0.1.0-beta.6) | Mac 版正等待 GitHub 分配构建机器。核验通过后将在本页补充 DMG。 | — |
+| macOS 14 及以上 · Apple 芯片 | **[下载 Mac 版（DMG）](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.6/RayLab-0.1.0-beta.6-macOS-arm64.dmg)** | 打开磁盘映像，将 **RayLab** 拖入「应用程序」。实验性 Metal 加速需要 M4 或更新芯片。 | [SHA-256](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.6/RayLab-0.1.0-beta.6-macOS-arm64.dmg.sha256) |
 
-Windows 安装程序未签名。系统可能阻止首次启动。安装前请将下载文件的 SHA-256 与[发布页](https://github.com/White8848/RayLab-OSS/releases/tag/v0.1.0-beta.6)上的值核对。
+Windows 安装程序未签名，Mac 应用采用本地临时签名，未经 Apple 公证。系统可能阻止首次启动。安装前请将下载文件的 SHA-256 与[发布页](https://github.com/White8848/RayLab-OSS/releases/tag/v0.1.0-beta.6)上的值核对。
 
 ![RayLab 工作台显示 45° 镜面上的入射照度、抽样光路、主屏亮度和光通量统计](docs/workbench.png)
 
