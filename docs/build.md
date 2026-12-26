@@ -6,7 +6,7 @@
 
 ## 使用安装版运行命令行
 
-以下命令适用于按本文步骤自行构建并安装的版本。在包含 `project.json` 及其依赖的工程目录执行。每次运行都使用新目录，第二次可把 `run-001` 改为 `run-002`。如果希望使用 GPU，可先用 `devices` 查看可用设备，再将 `--backend cpu` 改为 `--backend auto` 或指定后端。
+安装 [Windows 或 Mac 版](../README.md#下载安装包) 后，在包含 `project.json` 及其依赖的工程目录执行以下命令。每次运行都使用新目录，第二次可把 `run-001` 改为 `run-002`。如果希望使用 GPU，可先用 `devices` 查看可用设备，再将 `--backend cpu` 改为 `--backend auto` 或指定后端。
 
 **Windows PowerShell**（默认安装位置）
 

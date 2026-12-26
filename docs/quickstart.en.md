@@ -1,8 +1,19 @@
 # RayLab quick start
 
-[中文主页](../README.md) · [Build guide (中文)](build.md) · [License](../LICENSE)
+[中文主页](../README.md) · [Download](#download-raylab) · [Build guide (中文)](build.md) · [License](../LICENSE)
 
 RayLab is a desktop and command-line tool for non-sequential Monte Carlo ray tracing. Use it to see where light lands on a part, measure how much reaches a detector, and compare design changes. The interface is in Chinese. This guide includes the labels you will see on screen.
+
+## Download RayLab
+
+[RayLab 0.1.0 Beta 5](https://github.com/White8848/RayLab-OSS/releases/tag/v0.1.0-beta.5) includes Python, Qt, STEP support and the CPU solver. Once installed, skip to [your first simulation](#trace-your-first-rays-without-a-cad-file).
+
+| Platform | Installer | How to install | Checksum |
+| --- | --- | --- | --- |
+| Windows x64 | [Download EXE](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.5/RayLab-0.1.0-beta.5-windows-x64-setup.exe) | Run the installer and open **RayLab Beta** from Start. | [SHA-256](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.5/RayLab-0.1.0-beta.5-windows-x64-setup.exe.sha256) |
+| macOS 14 or later, Apple silicon | [Download DMG](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.5/RayLab-0.1.0-beta.5-macOS-arm64.dmg) | Open the disk image and drag **RayLab** to Applications. Experimental Metal acceleration requires M4 or newer. | [SHA-256](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.5/RayLab-0.1.0-beta.5-macOS-arm64.dmg.sha256) |
+
+The Windows installer is unsigned. The Mac app has an ad hoc signature and has not been notarized by Apple. Your system may block the first launch. Compare the SHA-256 digest with the value on the [release page](https://github.com/White8848/RayLab-OSS/releases/tag/v0.1.0-beta.5) before installing.
 
 ## Build the CPU version from source
 

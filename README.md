@@ -1,8 +1,21 @@
 # 光迹 RayLab
 
-[从源码运行](#从源码运行) · [复现镜面实验](#复现镜面实验) · [English quick start](docs/quickstart.en.md) · [GPL-3.0-only](LICENSE)
+[下载安装包](#下载安装包) · [第一次仿真](#第一次仿真) · [从源码运行](#从源码运行) · [复现镜面实验](#复现镜面实验) · [English quick start](docs/quickstart.en.md) · [GPL-3.0-only](LICENSE)
 
 RayLab 是一款用于照明设计的**非序列蒙特卡洛光线追迹**工具。导入 STEP 装配，设置光源和材料，就能查看光线在零件间的传播路径、曲面上的照度，以及从指定方向看到的亮度。桌面工作台和命令行共用装配求解器，可以先在界面里调整设计，再用脚本批量比较方案。
+
+## 下载安装包
+
+[RayLab 0.1.0 Beta 5 发布说明](https://github.com/White8848/RayLab-OSS/releases/tag/v0.1.0-beta.5) · [所有版本](https://github.com/White8848/RayLab-OSS/releases)
+
+两个安装包都包含 Python、Qt、STEP 导入组件和 CPU 内核，无需另装开发工具。安装后打开 **仿真 → 基础算例…** 即可[试跑第一个模型](#第一次仿真)。
+
+| 系统 | 下载安装包 | 安装与启动 | 校验文件 |
+| --- | --- | --- | --- |
+| Windows x64 | **[下载 Windows 版（EXE）](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.5/RayLab-0.1.0-beta.5-windows-x64-setup.exe)** | 运行安装程序，从开始菜单打开 **RayLab Beta**。 | [SHA-256](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.5/RayLab-0.1.0-beta.5-windows-x64-setup.exe.sha256) |
+| macOS 14 及以上 · Apple 芯片 | **[下载 Mac 版（DMG）](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.5/RayLab-0.1.0-beta.5-macOS-arm64.dmg)** | 打开磁盘映像，将 **RayLab** 拖入「应用程序」。实验性 Metal 加速需要 M4 或更新芯片。 | [SHA-256](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.5/RayLab-0.1.0-beta.5-macOS-arm64.dmg.sha256) |
+
+Windows 安装程序未签名，Mac 应用采用本地临时签名，未经 Apple 公证。系统可能阻止首次启动。安装前请将下载文件的 SHA-256 与[发布页](https://github.com/White8848/RayLab-OSS/releases/tag/v0.1.0-beta.5)上的值核对。
 
 ![RayLab 工作台显示 45° 镜面上的入射照度、抽样光路、主屏亮度和光通量统计](docs/workbench.png)
 
@@ -75,7 +88,7 @@ python -X utf8 boot.py
 
 **把镜面反射率从 90% 降到 50%，光斑会变得更均匀吗？** [示例脚本](examples/mirror.py) 用几何坐标生成一块 45° 平面镜。光沿 −X 方向入射，经镜面反射后转向 +Y。两次计算都使用种子 42，每个 RGB 通道追迹 50 万条光线，只改变零件 0 的总反射率 `rho`。
 
-在上一步的虚拟环境中执行。生成器和每次 `run` 都需要新的输出目录，重复实验时请更换目录名。
+在[源码安装](#从源码运行)创建的虚拟环境中，从仓库根目录执行。生成器和每次 `run` 都需要新的输出目录，重复实验时请更换目录名。
 
 ```sh
 python -X utf8 examples/mirror.py work/mirror
