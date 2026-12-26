@@ -6,22 +6,28 @@ permissions:
 jobs:
   build:
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: d9f0fa9aa0fa4431e53ef857f4afa44ff63b1388
           persist-credentials: false
       - name: Compile, sign locally and test the mounted image
         env:
           RAYLAB_TEST_VIRTUAL_METAL: '1'
         run: |
           test "$(uname -m)" = "arm64"
+          test "$(git rev-parse HEAD)" = "d9f0fa9aa0fa4431e53ef857f4afa44ff63b1388"
+          echo "Building RayLab $(git rev-parse HEAD)"
           if [ -d /Applications/Xcode_16.4.app ]; then
             export DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer
           fi
           xcodebuild -version
-          xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
-          /usr/bin/python3 -B packaging/macos.py
+          if xcrun -sdk macosx metal --version; then
+            /usr/bin/python3 -B packaging/macos.py
+          else
+            /usr/bin/python3 -B packaging/macos.py --runtime-metal
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: RayLab-macOS-arm64
