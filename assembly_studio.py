@@ -43,7 +43,8 @@ from ui_kit import (
     split,
 )
 import adaptive_trace as adaptive
-from app_paths import DIALOG_DIR, WORK_DIR
+from app_paths import APP_VERSION, DIALOG_DIR, WORK_DIR
+from update_dialog import UpdateDialog
 from project_bundle import bundle_document, check_mesh, copy_inputs, project_files, read_bundle, write_bundle
 from project_dialog import NewProjectDialog, StartPage, project_prompt
 from project_draft import attach_model, blank_project, is_draft, validate_draft
@@ -357,7 +358,10 @@ class MainWindow(W.QMainWindow):
         header.setFixedHeight(37)
         r.addWidget(pict('logo', 26))
         r.addWidget(label('RayLab', 20, 'white', 600, 'Segoe UI'))
-        r.addSpacing(11)
+        self.updates = UpdateDialog(self)
+        self.version_button = self.updates.version_button(self, dark=True)
+        r.addWidget(self.version_button)
+        r.addSpacing(4)
         self.menus = self.menuBar() if MACOS else W.QMenuBar()
         self.menus.setNativeMenuBar(MACOS)
         if not MACOS:
@@ -585,16 +589,8 @@ class MainWindow(W.QMainWindow):
             add(m, name, lambda k=i: self.show_output(k))
         m = menu('帮助(&H)')
         add(m, '操作指南与快捷键', self.help_dialog, 'F1')
-        engines = 'Metal GPU（M4 及更新芯片） / CPU 高精度' if MACOS else 'OptiX 9 / CUDA / 多线程 CPU'
-        add(
-            m,
-            '关于 RayLab',
-            lambda: W.QMessageBox.about(
-                self,
-                '关于 RayLab',
-                f'RayLab  ·  光学仿真工作台\n非序列蒙特卡洛光线追迹\n{engines}\n\n当前材料参数未经实测标定。',
-            ),
-        )
+        add(m, '检查更新…', self.updates.check_now)
+        add(m, '关于 RayLab', self.updates.present).setMenuRole(W.QAction.AboutRole)
 
     def _explorer(self):
         box, v = panel()
@@ -3520,7 +3516,7 @@ class MainWindow(W.QMainWindow):
         if self.basic is None:
             from studio import MainWindow as Basic
 
-            self.basic = Basic()
+            self.basic = Basic(updates=self.updates)
         self.basic.showNormal()
         self.basic.raise_()
         self.basic.activateWindow()
@@ -3572,12 +3568,14 @@ def main():
     C.QCoreApplication.setAttribute(Qt.AA_UseHighDpiPixmaps)
     app = W.QApplication(sys.argv)
     app.setApplicationName('RayLab')
+    app.setApplicationVersion(APP_VERSION)
     app.setStyle('Fusion')
     window = MainWindow()
     available = app.primaryScreen().availableGeometry()
     window.resize(min(1600, available.width() - 20), min(990, available.height() - 65))
     window.show()
     C.QTimer.singleShot(0, window.restore_layout)
+    window.updates.start_automatic()
     sys.exit(app.exec_())
 
 

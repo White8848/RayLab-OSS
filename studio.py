@@ -10,6 +10,8 @@ import numpy as np
 from matplotlib.figure import Figure
 from scene import DEFAULTS, validate, build_mesh
 from desktop_ui import MACOS, FONT_STACK, NUMBER_FONT, RUN_HINT, bind_key, menu_title, shortcut_hint
+from app_paths import APP_VERSION
+from update_dialog import UpdateDialog
 from studio_plot import Canvas, draw_map, draw_paths, draw_profile, coord, CYAN, GOLD, BG, VIEW_BG
 
 Qt = C.Qt
@@ -218,8 +220,9 @@ class Worker(C.QThread):
 
 
 class MainWindow(W.QMainWindow):
-    def __init__(self, autorun=True):
+    def __init__(self, autorun=True, updates=None):
         super().__init__()
+        self.updates = updates or UpdateDialog(self)
         if not G.QFontDatabase().families() and os.name == 'nt':
             # Qt's Windows offscreen platform may expose no system fonts.
             directory = Path(os.environ.get('WINDIR', r'C:\Windows'))/'Fonts'
@@ -262,6 +265,8 @@ class MainWindow(W.QMainWindow):
         head.setFixedHeight(44)
         h.addWidget(pict('logo', 22))
         h.addWidget(label('基础算例', 13, INK, 600))
+        self.version_button = self.updates.version_button(self)
+        h.addWidget(self.version_button)
         h.addSpacing(8)
         h.addWidget(divider(True))
         self.project_actions = []
@@ -310,6 +315,8 @@ class MainWindow(W.QMainWindow):
         run_action = action(solve_menu, '运行仿真', self.start, 'F5', 'run')
         self.project_actions.append(run_action)
         action(help_menu, '基础算例使用说明', self.help_dialog, 'F1')
+        action(help_menu, '检查更新…', self.updates.check_now)
+        action(help_menu, '关于 RayLab', self.updates.present).setMenuRole(W.QAction.AboutRole)
         h.addWidget(divider(True))
         self.run_button = make_button(f' 运行仿真   {RUN_HINT}', self.start, 'run', 'run')
         self.run_button.setMinimumWidth(115)
@@ -941,11 +948,13 @@ def main():
     C.QCoreApplication.setAttribute(Qt.AA_UseHighDpiPixmaps)
     app = W.QApplication(sys.argv)
     app.setApplicationName('RayLab')
+    app.setApplicationVersion(APP_VERSION)
     app.setStyle('Fusion')
     window = MainWindow()
     available = app.primaryScreen().availableGeometry()
     window.resize(min(1440, available.width()-20), min(900, available.height()-65))
     window.show()
+    window.updates.start_automatic()
     sys.exit(app.exec_())
 
 
