@@ -17,7 +17,7 @@ from assembly_studio import MainWindow
 from materials_dialog import PUBLIC
 from project_templates import create_project
 from source_dialog import SourceDialog
-from ui_kit import C, Qt, W
+from ui_kit import Qt, W
 
 
 class EditorFeedbackTests(unittest.TestCase):
@@ -151,13 +151,13 @@ class EditorFeedbackTests(unittest.TestCase):
         w.show()
         self.app.processEvents()
 
-        def disable():
-            d = self.app.activeModalWidget()
+        def disable(d):
             d.table.item(0, 0).setCheckState(Qt.Unchecked)
             d.apply.click()
+            return d.result()
 
-        C.QTimer.singleShot(0, disable)
-        w.configure_sources()
+        with patch.object(SourceDialog, 'exec_', new=disable):
+            w.configure_sources()
         self.assertFalse(w.first_lamp_enabled.isChecked())
         self.assertTrue(all(not check.isEnabled() and check.text() == '暂停' for check in w.channel_checks))
         self.assertFalse(w.fields['mcd0'].isEnabled())

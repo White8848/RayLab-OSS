@@ -41,7 +41,7 @@ jobs:
         env:
           RAYLAB_TEST_REQUIRE_REFERENCE: '1'
           RAYLAB_TEST_ASSEMBLY_BACKEND: cpu
-        run: python -m unittest discover -s tests -v
+        run: python -u -X faulthandler -m unittest discover -s tests -v
       - name: Build installer and test installation, simulation and removal
         run: |
           $PSNativeCommandUseErrorActionPreference = $true

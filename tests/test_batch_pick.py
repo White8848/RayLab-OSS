@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import numpy as np
 import PyQt5
-from PyQt5 import QtCore as C, QtWidgets as W
+from PyQt5 import QtWidgets as W
 
 from assembly import default_project, material
 from assembly_studio import MainWindow
@@ -50,14 +50,15 @@ class BatchPickTests(unittest.TestCase):
         return w
 
     def answer(self, text):
-        def click():
-            dialog = self.app.activeModalWidget()
-            button = next((b for b in dialog.buttons() if b.text() == text), None)
-            if button:
-                button.click()
-            else:
-                dialog.reject()
-        C.QTimer.singleShot(0, click)
+        # Exercise the actual buttons without relying on native modal focus
+        # or a zero-delay timer while running offscreen on Windows.
+        def click(dialog):
+            for button in dialog.buttons():
+                if button.text() == text:
+                    button.click()
+                    break
+            return dialog.result()
+        return patch.object(W.QMessageBox, 'exec_', new=click)
 
     def test_single_pick_keeps_correct_material_target_for_same_named_parts(self):
         w = self.load()
@@ -137,12 +138,12 @@ class BatchPickTests(unittest.TestCase):
         w.batch_pick.click()
         w.view.receiverPicked.emit(1, 2)
         w.view.receiverPicked.emit(0, 2)
-        self.answer('返回选面')
-        w.batch_apply.click()
+        with self.answer('返回选面'):
+            w.batch_apply.click()
         self.assertEqual(w.project, original)
         self.assertEqual(len(w.batch_faces), 2)
-        self.answer('外移主屏并应用')
-        w.batch_apply.click()
+        with self.answer('外移主屏并应用'):
+            w.batch_apply.click()
         self.assertGreater(w.project['detector'][2], 3.)
         self.assertEqual(len(incident_faces(w.project)), 2)
         w.history(-1)
@@ -193,11 +194,10 @@ class BatchPickTests(unittest.TestCase):
         w.batch_pick.click()
         w.view.receiverPicked.emit(0, 2)
 
-        self.answer('继续选面')
-        self.assertFalse(w.save_project())
+        with self.answer('继续选面'):
+            self.assertFalse(w.save_project())
         self.assertEqual(len(w.batch_faces), 1)
-        with patch.object(w, 'launch') as launch:
-            self.answer('应用所选')
+        with patch.object(w, 'launch') as launch, self.answer('应用所选'):
             w.start()
             launch.assert_called_once_with('simulate', w.project)
         self.assertEqual(w.project['incident_face'], dict(part=0, id=7))
