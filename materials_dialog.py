@@ -30,7 +30,7 @@ for _record in CATALOG.values():
 
 
 def _part_caption(project, index):
-    return project['materials'][index]['name']
+    return f"#{index}  {project['materials'][index]['name']}"
 
 
 # Illustrative assumptions from the RayLab workbench and example material file.
@@ -284,7 +284,13 @@ class MaterialDialog(_Dialog):
                 self.personal = load_library(LIBRARY)
         except (TypeError, OSError, ValueError) as exc:
             self.load_error = str(exc)
-        target = '应用到  ·  ' + self.original['name'] if self.original else '独立管理'
+        target = '独立管理'
+        if self.original:
+            target = '应用到  ·  ' + _part_caption(project, part_index)
+            parts = getattr(parent, 'parts', ())
+            if part_index < len(parts) and 'bbox' in parts[part_index]:
+                span = np.diff(parts[part_index]['bbox'], axis=0)[0]
+                target += '  ·  ' + '×'.join(f'{v:.4g}' for v in span) + ' mm'
         self._init_ui('光学材料库', 'material', target, '公开数据对应特定样品，演示预设仅供试算')
         self._library_panel()
         self._parameters()

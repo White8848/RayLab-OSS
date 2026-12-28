@@ -48,7 +48,7 @@ from project_bundle import bundle_document, check_mesh, copy_inputs, project_fil
 from project_dialog import NewProjectDialog, StartPage, project_prompt
 from project_draft import attach_model, blank_project, is_draft, validate_draft
 from camera_model import camera, measurement_name
-from transport_config import incident_faces
+from transport_config import incident_faces, move_screen_outside, screen_clearance
 from light_sources import summary as source_summary
 from preview_widgets import Spark, MiniMap
 from compare_panel import ComparePanel
@@ -76,6 +76,14 @@ JSON_FILTER = '光学工程 JSON (*.json)'
 
 def incident_mode(index):
     return f'incident:{index}' if index else 'incident'
+
+
+def uniformity_text(stats):
+    if not stats:
+        return '—'
+    if stats.get('uniformity_valid') is False or stats.get('p90') == 0:
+        return '— (P90=0)'
+    return f"{stats['uniformity']:.2%}"
 
 
 def read_project(filename, cfg=None):
@@ -359,6 +367,12 @@ class MainWindow(W.QMainWindow):
         self.doc = label('未打开工程', 12, '#e3eefc')
         self.doc.setMaximumWidth(240)
         r.addWidget(self.doc)
+        self.file_notice = label('', 12, '#97ccff')
+        self.file_notice.hide()
+        self.notice_timer = C.QTimer(self)
+        self.notice_timer.setSingleShot(True)
+        self.notice_timer.timeout.connect(self.file_notice.hide)
+        r.addWidget(self.file_notice)
         r.addSpacing(10)
         self.badge = label('准备就绪', 12, '#bbd7fa')
         r.addWidget(self.badge)
@@ -421,6 +435,8 @@ class MainWindow(W.QMainWindow):
             ('自动收敛记录  ·  CSV', 'history'),
         ]:
             self.export_menu.addAction(title, lambda _=False, f=fmt: self.export_result(f))
+        self.image_action, self.matrix_action, self.profile_action = self.export_menu.actions()[:3]
+        self.export_menu.aboutToShow.connect(self._export_labels)
         self.history_export = self.export_menu.actions()[-1]
         self.history_export.setEnabled(False)
         self.surface_export = self.export_menu.addMenu('三维表面照度  ·  CSV')
@@ -615,6 +631,9 @@ class MainWindow(W.QMainWindow):
         self.mesh_info.setContentsMargins(12, 4, 2, 8)
         v.addWidget(self.mesh_info)
         head, r = bar('观察亮度与出射效率', 'bars')
+        self.metrics_stale = label('上次', 12, GOLD)
+        self.metrics_stale.hide()
+        r.addWidget(self.metrics_stale)
         self.pin = tool('pin', '固定本次结果并与下次对比   Ctrl+Shift+P', self.pin_current)
         r.addWidget(self.pin)
         v.addWidget(head)
@@ -660,10 +679,13 @@ class MainWindow(W.QMainWindow):
             page.setWidget(content)
             self.page_stack.addWidget(page)
         self.page_stack.setMinimumHeight(145)
-        self.page_stack.currentChanged.connect(self._cancel_receiver_pick)
+        self.page_stack.currentChanged.connect(self._receiver_page_changed)
         self.right_split.addWidget(self.page_stack)
         preview, r = panel()
         head, h = bar('正面亮度预览', 'map')
+        self.preview_stale = label('上次结果', 12, GOLD)
+        self.preview_stale.hide()
+        h.addWidget(self.preview_stale)
         h.addWidget(label('cd/m²', 12))
         h.addWidget(tool('pop', '打开接收面分布   Ctrl+2', lambda: self.open_preview(1)))
         r.addWidget(head)
@@ -693,6 +715,7 @@ class MainWindow(W.QMainWindow):
         self.material_source = small_label('', 12, BLUE)
         self.material_source.hide()
         core.area.addWidget(self.material_source)
+        self.spectral_rows, self.clear_spectral_buttons = {}, {}
         self.add_value(core.area, 'kind', '交互类型', kind=KINDS)
         self.add_value(core.area, 'rho', '总反射率', bounds=(0.0, 1.0), step=0.01)
         self.add_value(
@@ -719,7 +742,8 @@ class MainWindow(W.QMainWindow):
         )
         self.add_value(a, 'mu_s', '3‰ 参考散射系数', '1/mm')
         self.add_value(a, 'g', '各向异性 g', bounds=(-0.999, 0.999), step=0.01)
-        self.effective = label('', 12, BLUE)
+        self.effective = small_label('', 12, BLUE)
+        self.effective.setWordWrap(True)
         a.addWidget(self.effective)
         box, r = panel('body', (12, 4, 12, 8), 9)
         self.mat_note = note('', True)
@@ -753,6 +777,9 @@ class MainWindow(W.QMainWindow):
         self.add_value(l, 'auto_brightness', '亮度相对半宽', '%', bounds=(.0001,100.), step=.1)
         self.add_value(l, 'auto_min', '最少批次', kind=int, bounds=(6,1000), step=1)
         self.add_value(l, 'auto_max', '最多批次', kind=int, bounds=(6,1000), step=1)
+        self.batch_adjustment = note('', True)
+        self.batch_adjustment.hide()
+        l.addWidget(self.batch_adjustment)
         self.auto_hint = note('按约 95% 区间估计。两项半宽连续两批达标，且分半检查通过时停止。到上限仍未达标会明确提示。')
         l.addWidget(self.auto_hint)
         self.add_value(l, 'rays', '每灯每色光线数', kind=int, bounds=(1, 100_000_000), step=100000)
@@ -830,16 +857,41 @@ class MainWindow(W.QMainWindow):
         self.fields[key] = control
         self.controls[key] = box
         layout.addWidget(box)
+        if key in MATERIAL_KEYS and key != 'kind':
+            self._spectral_row(layout, key, title_text)
+
+    def _spectral_row(self, layout, key, title):
+        box, body = panel('body', space=2)
+        top = row(2)
+        summary = small_label('', 12, GOLD)
+        summary.setWordWrap(True)
+        top.addWidget(summary, 1)
+        clear = make_button('清除此项覆盖', lambda: self.clear_spectral(key), kind='mini')
+        clear.setAccessibleName(f'清除{title}的分色覆盖')
+        clear.setToolTip(f'仅清除{title}的 RGB 覆盖，三色均使用通用值。可撤销。')
+        top.addWidget(clear)
+        body.addLayout(top)
+        values = note('')
+        body.addWidget(values)
+        self.spectral_rows[key] = box, summary, values
+        self.clear_spectral_buttons[key] = clear
+        box.hide()
+        layout.addWidget(box)
 
     def _source(self, v):
         outer = v
         a = Group('首灯  /  RGB 光强')
         v.addWidget(a)
         h, v = a.head, a.area
+        self.first_lamp_enabled = W.QCheckBox('启用首灯')
+        self.first_lamp_enabled.setChecked(True)
+        self.first_lamp_enabled.setToolTip('与光源阵列中的 LED 1 同步。关闭时保留各通道的光强。')
+        self.first_lamp_enabled.clicked.connect(self.toggle_first_lamp)
+        v.addWidget(self.first_lamp_enabled, 0, Qt.AlignLeft)
+        self.page_stack.currentChanged.connect(self._source_page_changed)
         self.restore_light = make_button('恢复工程值', self.restore_mcd, kind='mini')
         self.source_units = []
         h.addWidget(self.restore_light)
-        v.addWidget(note('请根据实际光源设置各通道的光强。'))
         for i, name in enumerate(['R  红', 'G  绿', 'B  蓝']):
             self.add_value(
                 v, 'mcd' + str(i), name, 'mcd', step=1.0, color=('#ba354a', '#128448', '#1162ca')[i]
@@ -859,6 +911,9 @@ class MainWindow(W.QMainWindow):
             kind=AXES,
             hint='正面接收器法线沿光轴的反方向。更改光轴后请核对接收器坐标。',
         )
+        self.screen_link = make_button('检查主屏位置…', self._locate_screen, 'target', 'sub')
+        self.screen_link.hide()
+        v.addWidget(self.screen_link)
         for i, axis in enumerate('XYZ'):
             self.add_value(v, 'source' + str(i), '中心 ' + axis, 'mm', bounds=(-1e8, 1e8), step=0.01)
         self.add_value(v, 'led_size', '封装边长', 'mm', step=0.1, hint='为 0 时按点光源计算。')
@@ -886,20 +941,57 @@ class MainWindow(W.QMainWindow):
         self.pick_receiver = make_button('在三维模型上选面', None, 'target', 'sub')
         self.pick_receiver.setCheckable(True)
         self.pick_receiver.toggled.connect(self._receiver_mode)
+        self.batch_faces = {}  # (part, CAD id) -> local triangles, in pick order
+        self.batch_pick = make_button('连续选面', kind='sub')
+        self.batch_pick.setCheckable(True)
+        self.batch_pick.setToolTip('连续单击多个 CAD 面，统一添加照度与光通量测量。再次单击可移出本次选择。')
+        self.batch_pick.toggled.connect(self._batch_mode)
         self.cancel_pick = W.QShortcut(G.QKeySequence(Qt.Key_Escape), self)
         self.cancel_pick.setEnabled(False)
         self.cancel_pick.activated.connect(self._cancel_receiver_pick)
         self.receiver_note = note('也可右键单击零件表面，选择“设为面接收器”。')
-        faces.area.addWidget(self.pick_receiver)
+        buttons = row(5)
+        self.batch_apply = make_button('应用所选', self._apply_batch, 'check', 'run')
+        self.batch_apply.hide()
+        buttons.addWidget(self.pick_receiver, 3)
+        buttons.addWidget(self.batch_pick, 2)
+        buttons.addWidget(self.batch_apply, 3)
+        faces.area.addLayout(buttons)
+        self.batch_box, batch = panel(space=6)
+        self.batch_box.hide()
+        self.batch_summary = note('')
+        batch.addWidget(self.batch_summary)
+        options = row(6)
+        self.batch_incident = W.QCheckBox('入射照度')
+        self.batch_flux = W.QCheckBox('光通量与吸收')
+        for option in (self.batch_incident, self.batch_flux):
+            option.setChecked(True)
+            option.toggled.connect(self._batch_summary)
+            options.addWidget(option)
+        batch.addLayout(options)
+        actions = row(4)
+        self.batch_back = make_button('撤回上一面', self._batch_back, 'undo', 'mini')
+        actions.addWidget(note('仅补充缺失的测量。'), 1)
+        actions.addWidget(self.batch_back)
+        batch.addLayout(actions)
+        self.batch_warning = note('', True)
+        batch.addWidget(self.batch_warning)
+        faces.area.addWidget(self.batch_box)
         faces.area.addWidget(self.receiver_note)
         transport = make_button('介质、接触与接收器…', self.transport_setup, 'cube', 'sub')
-        self.actions.extend([self.pick_receiver, transport])
+        self.actions.extend([self.pick_receiver, self.batch_pick, transport])
         v.addWidget(transport)
         a = Group('接收面位置')
         v.addWidget(a)
         v = a.area
         self.plane_note = note('坐标轴与光源方向联动。')
         v.addWidget(self.plane_note)
+        self.screen_warning = note('', True)
+        self.screen_warning.hide()
+        self.fix_screen_button = make_button('将主屏移至外侧', self._move_screen_outside, 'target', 'sub')
+        self.fix_screen_button.hide()
+        v.addWidget(self.screen_warning)
+        v.addWidget(self.fix_screen_button)
         for i, axis in enumerate('XYZ'):
             self.add_value(v, 'detector' + str(i), '中心 ' + axis, 'mm', bounds=(-1e8, 1e8), step=0.01)
         self.add_value(v, 'width', '接收面边长', 'mm', step=0.5)
@@ -940,6 +1032,43 @@ class MainWindow(W.QMainWindow):
         v.addWidget(self.camera_link)
         v.addWidget(note('分布图显示原始像素，均匀度和变异系数按评价区内约 1 mm 分区统计。'))
 
+    def _check_screen(self):
+        conflict = screen_clearance(self.project, self.parts)
+        self.screen_link.setVisible(bool(conflict))
+        self.screen_warning.setVisible(bool(conflict))
+        self.fix_screen_button.setVisible(bool(conflict))
+        if conflict:
+            self.screen_link.setText('主屏与入射面冲突 · 前往修复' if conflict.faces else '主屏未越过装配 · 检查位置')
+            self.screen_link.setToolTip(conflict.details)
+            self.screen_warning.setText(conflict.message)
+            self.screen_warning.setToolTip(conflict.details)
+            self.fix_screen_button.setText(
+                f"移至外侧  ·  {'XYZ'[conflict.axis]} = {conflict.target:.9g} mm")
+            self.fix_screen_button.setToolTip(conflict.details)
+        self.screen_conflict = conflict
+
+    def _locate_screen(self):
+        self.show_properties(2)
+        page = self.page_stack.widget(2)
+        page.ensureWidgetVisible(self.fix_screen_button, 0, 90)
+
+    def _screen_ready(self):
+        if self.screen_conflict and self.screen_conflict.faces:
+            self._locate_screen()
+            self.mark('主屏与入射面冲突  ·  请调整接收器位置', GOLD, self.screen_conflict.details)
+            return False
+        return True
+
+    def _move_screen_outside(self):
+        self.commit()
+        conflict = screen_clearance(self.project, self.parts)
+        if conflict:
+            updated = deepcopy(self.project)
+            move_screen_outside(updated, conflict)
+            self.project = updated
+            self.reload_edit()
+            self.append_log('已移动接收屏，可撤销。' + conflict.message)
+
     def _workspace(self):
         box, v = panel()
         box.setMinimumWidth(480)
@@ -977,6 +1106,10 @@ class MainWindow(W.QMainWindow):
             self.panel_toggles.append(b)
             h.addWidget(b)
         v.addWidget(head)
+        self.stale_note = small_label('', 12, GOLD)
+        self.stale_note.setStyleSheet('color:#874200;background:#fff0d4;padding:4px 12px;font-size:12px;')
+        self.stale_note.hide()
+        v.addWidget(self.stale_note)
         self.vertical = split(Qt.Vertical)
         self.documents = W.QStackedWidget()
         self.documents.setMinimumHeight(220)
@@ -1009,7 +1142,17 @@ class MainWindow(W.QMainWindow):
         overlay.setContentsMargins(15, 12, 12, 10)
         self.view_info = label('正交投影', 12, GREY)
         self.view_info.setAttribute(Qt.WA_TransparentForMouseEvents)
-        overlay.addWidget(self.view_info, 0, Qt.AlignLeft)
+        self.exit_face = make_button('返回装配  Esc', self._clear_receiver_focus, kind='mini')
+        self.exit_face.hide()
+        self.exit_face_key = W.QShortcut(G.QKeySequence(Qt.Key_Escape), self)
+        self.exit_face_key.setEnabled(False)
+        self.exit_face_key.activated.connect(self._clear_receiver_focus)
+        self._focused_surface = None
+        info = row(9)
+        info.addWidget(self.exit_face)
+        info.addWidget(self.view_info)
+        info.addStretch()
+        overlay.addLayout(info)
         overlay.addStretch()
         v.addWidget(self.view, 1)
         tools, h = panel('subbar', (8, 0, 8, 0), 7, True)
@@ -1042,7 +1185,7 @@ class MainWindow(W.QMainWindow):
         self.receiver_layer.setEnabled(False)
         h.addWidget(self.receiver_layer)
         h.addWidget(self.ray_limit)
-        plane = tool('target', '显示接收面', self.toggle_plane)
+        self.plane_button = plane = tool('target', '显示接收面', self.toggle_plane)
         plane.setCheckable(True)
         plane.setChecked(self.view.plane_visible)
         h.addWidget(plane)
@@ -1080,6 +1223,7 @@ class MainWindow(W.QMainWindow):
         self.heat.mpl_connect('motion_notify_event', self.probe)
         self.heat.mpl_connect('figure_leave_event', self.probe)
         self.map_mode.currentIndexChanged.connect(self.draw_charts)
+        self.map_mode.currentIndexChanged.connect(self._export_labels)
         self.scale.currentIndexChanged.connect(self.draw_heat)
         self.scale.currentIndexChanged.connect(self.view_settings)
         v.addWidget(self.heat, 1)
@@ -1192,15 +1336,17 @@ class MainWindow(W.QMainWindow):
             'border:0; padding:4px 10px; background:#f9fbfe; color:#28415f; font-size:12px;'
         )
         pages.addWidget(self.log)
-        self.receivers=W.QTableWidget(0,5)
-        self.receivers.setHorizontalHeaderLabels(['接收器','测量方式','累计光通量 lm','表面吸收 lm','均匀度 P10/P90'])
+        self.receivers=W.QTableWidget(0,6)
+        self.receivers.setHorizontalHeaderLabels(
+            ['接收器 / CAD 面','测量方式','累计光通量 lm','表面吸收 lm','均匀度 P10/P90','监测名称'])
+        self.receivers.horizontalHeader().setMinimumSectionSize(112)
         self.receivers.horizontalHeader().setSectionResizeMode(W.QHeaderView.Stretch)
         self.receivers.verticalHeader().hide()
         self.receivers.setAlternatingRowColors(True)
         self.receivers.setShowGrid(False)
         self.receivers.setEditTriggers(W.QAbstractItemView.NoEditTriggers)
         self.receivers.setSelectionBehavior(W.QAbstractItemView.SelectRows)
-        self.receivers.setToolTip('入射量包含多次命中，不能相加作能量守恒。双击表面照度行返回三维模型，其余照度和亮度行打开二维分布图。')
+        self.receivers.setToolTip('入射量包含多次命中，不能相加作能量守恒。双击表面照度或监测行单独查看该面，Esc 返回。其余照度和亮度行打开二维图。')
         self.receivers.cellDoubleClicked.connect(self.show_receiver)
         pages.addWidget(self.receivers)
         return box
@@ -1300,7 +1446,9 @@ class MainWindow(W.QMainWindow):
     def page_changed(self, index):
         self.documents.setCurrentIndex(index)
         if index != 0:
-            self._cancel_receiver_pick()
+            self._clear_receiver_focus()
+        if index != 0 or self.batch_pick.isChecked():
+            self._receiver_page_changed()
         if index == 3:
             self.sync_compare()
         if index == 1:
@@ -1332,6 +1480,7 @@ class MainWindow(W.QMainWindow):
         self.view.update()
 
     def orient(self, name):
+        self._clear_receiver_focus()
         self.pages.setCurrentIndex(0)
         self.view.orient(name)
 
@@ -1363,12 +1512,18 @@ class MainWindow(W.QMainWindow):
 
     def view_settings(self):
         self.view.clip_axis = index = int(self.cut.currentData())
-        self.slider.setEnabled(index >= 0)
         self.view.clip_fraction = fraction = self.slider.value() / 1000.0
         valid = self.result is not None and not self.edit_pending and self.cfg == self.project
         can_overlay = bool(valid and self._receiver_modes)
         self.receiver_layer.setEnabled(can_overlay)
         mode = self.receiver_layer.currentData() if can_overlay else 'off'
+        focused = self.view.focused_face
+        if focused and (not valid or not self.view._layer or self.view._layer.mode != mode):
+            self._clear_receiver_focus()
+            return
+        for control in (self.cut, self.plane_button, self.slice_btn):
+            control.setEnabled(not focused and bool(self.parts))
+        self.slider.setEnabled(index >= 0 and not focused)
         self.view.set_receiver_layer(mode, self.scale.currentData())
         # Keep the field unobstructed on first use, then remember the user's
         # path count separately for the CAD and receiver views.
@@ -1385,8 +1540,8 @@ class MainWindow(W.QMainWindow):
             self.last_rays = limit
         self.slice_btn.setChecked(index >= 0)
         self.ray_btn.setChecked(bool(limit) and valid)
-        self.ray_btn.setEnabled(valid)
-        self.ray_limit.setEnabled(valid)
+        self.ray_btn.setEnabled(valid and not focused)
+        self.ray_limit.setEnabled(valid and not focused)
         self.cut_label.setText(
             '关闭'
             if index < 0
@@ -1394,12 +1549,20 @@ class MainWindow(W.QMainWindow):
         )
         self.view_info.setText(
             '请单击要优化的 CAD 平面    ·    Esc 取消' if self.picking_optimization else
+            f'连续选面 · 已选 {len(self.batch_faces)} 面 · 再点移除 · Esc 取消'
+            if self.view.receiver_mode and self.batch_pick.isChecked() else
             '请单击零件表面设置接收器    ·    Esc 取消' if self.view.receiver_mode else
             '正交投影    /    '
             + self.cut.currentText()
             + '    /    mm'
             + ('    ·    结果待重算' if self.result is not None and not valid else '')
         )
+        if focused:
+            info = '单面查看    零件 %d · 面 %d' % focused
+            if self._focused_surface is not None:
+                face = self.result['incident_results'][self._focused_surface]
+                info += f"    {face['area_mm2']:.5g} mm²    均值 {face['metrics_lx']['mean']:,.5g} lx"
+            self.view_info.setText(info)
         self.view.update()
 
     def set_field(self, key, value):
@@ -1438,6 +1601,7 @@ class MainWindow(W.QMainWindow):
                 self.row_labels(self.selection)
                 self.filter_parts(self.search.text())
                 self.view.materials(self.project['materials'])
+                self._check_screen()
         else:
             if key[-1].isdigit():
                 idx = int(key[-1])
@@ -1449,12 +1613,29 @@ class MainWindow(W.QMainWindow):
                 if key == 'auto_mode' and value == 'adaptive':
                     for option, default in adaptive.DEFAULTS.items():
                         self.project.setdefault(option, default)
+                if key in ('auto_min', 'auto_max'):
+                    # Keep a pair of valid bounds even when the user switches
+                    # straight back to fixed mode. Both changes undo together.
+                    self.batch_adjustment.hide()
+                    if self.fields['auto_min'].value() > self.fields['auto_max'].value():
+                        peer = 'auto_max' if key == 'auto_min' else 'auto_min'
+                        other = self.fields[peer]
+                        with C.QSignalBlocker(other):
+                            other.setValue(value)
+                        self.project[peer] = value
+                        self.batch_adjustment.setText(
+                            f'已同步将{other.accessibleName()}调整为 {value}，以保持批次范围有效。'
+                        )
+                        self.batch_adjustment.show()
             self.source_details()
+            if key == 'axis' or key.startswith('detector'):
+                self._check_screen()
         self.refresh()
 
     def pending_edit(self):
         if not self.loading:
             self.edit_pending = True
+            self._show_stale(self.result is not None)
             self.view_settings()
             self.gate(False)
             self.mark('参数编辑中', GOLD)
@@ -1469,30 +1650,31 @@ class MainWindow(W.QMainWindow):
     def source_details(self):
         cfg = self.project
         automatic = cfg.get('auto_mode') == 'adaptive'
+        if not automatic or self.loading:
+            self.batch_adjustment.hide()
         self.controls['rays'].setVisible(not automatic)
         for key in adaptive.DEFAULTS:
             if key != 'auto_mode':
                 self.controls[key].setVisible(automatic)
         self.auto_hint.setVisible(automatic)
+        enabled = cfg.get('enabled', True)
+        self.first_lamp_enabled.setChecked(enabled)
         for i, value in enumerate(cfg['mcd']):
-            self.channel_checks[i].setChecked(value > 0)
-            self.channel_checks[i].setText('开' if value > 0 else '关')
+            self.controls[f'mcd{i}'].setEnabled(enabled)
+            self.channel_checks[i].setChecked(enabled and value > 0)
+            self.channel_checks[i].setText(('开' if value > 0 else '关') if enabled else '暂停')
         try:
             flux, count = source_summary(cfg)
             self.source_flux.setText(f'所有灯合计   {flux:.5g} lm')
-            if automatic:
-                batch = cfg.get('auto_batch', adaptive.DEFAULTS['auto_batch']) * count
-                limit = cfg.get('auto_max', adaptive.DEFAULTS['auto_max'])
-                self.total_rays.setText(f'{count} 个通道  ·  每批 {batch:,} 条\n最多 {limit * batch:,} 条光线')
-            else:
-                self.total_rays.setText(f'{count} 个通道   ·   共 {cfg["rays"]*count:,} 条光线')
+            self.source_flux.setToolTip('')
+            self.total_rays.setText(f'{count} 个通道  ·  {adaptive.ray_budget(cfg, count)}')
         except (ValueError, OSError) as e:
             self.source_flux.setText('光源数据无效，请检查配光文件')
             self.source_flux.setToolTip(str(e))
             self.total_rays.setText('光源待检查')
         mode = cfg.get('source_mode', 'cosine')
         weighted=mode=='rays' or (mode=='angular' and cfg.get('angle_flux_lm') is not None)
-        self.restore_light.setEnabled(not weighted)
+        self.restore_light.setEnabled(enabled and not weighted)
         for unit in self.source_units:
             unit.setText('权重' if weighted else 'mcd')
         description = {'cosine': '余弦配光', 'angular': '文件配光', 'rays': '光线文件，RGB 数值仅作比例'}[
@@ -1502,8 +1684,8 @@ class MainWindow(W.QMainWindow):
             description += '，'+{'zero':'缺角留空','hold':'首值补齐','strict':'严格检查'}[cfg.get('angle_policy','strict')]
             if weighted:
                 description+=f"，总通量 {cfg['angle_flux_lm']:g} lm"
-        if not cfg.get('enabled', True):
-            description += '，首灯已关闭'
+        if not enabled:
+            description += '，首灯已关闭，勾选「启用首灯」可恢复光强'
         self.light_mode.setText(f"共 {1+len(cfg.get('extra_sources',[]))} 颗灯。首灯采用{description}。")
         self.controls['exponent'].setEnabled(mode == 'cosine')
         self.controls['led_size'].setEnabled(mode != 'rays')
@@ -1533,6 +1715,20 @@ class MainWindow(W.QMainWindow):
             '面投影决定评价范围。中心取接收面中心 15% 基准半径内，外圈取 75% 基准半径以外。'
             if face else '以接收面中心为圆心，虚线圆内用于均匀度评价。')
 
+    def _source_page_changed(self, index):
+        self.view.editing_source = index == 1
+        self.view.update()
+
+    def toggle_first_lamp(self, enabled):
+        if self.project is None or self.loading or self.worker:
+            return
+        if enabled and 'enabled' not in (self.cfg or self.saved or {}):
+            self.project.pop('enabled', None)
+        else:
+            self.project['enabled'] = enabled
+        self.source_details()
+        self.refresh()
+
     def toggle_channel(self, k, on):
         self.fields[f'mcd{k}'].setValue(self.previous_mcd[k] if on else 0.0)
 
@@ -1543,7 +1739,47 @@ class MainWindow(W.QMainWindow):
             self.fields[f'mcd{k}'].setValue(value)
 
     def display_name(self, i):
-        return self.project['materials'][i]['name']
+        return f"#{i}  {self.project['materials'][i]['name']}"
+
+    def clear_spectral(self, key):
+        """Switch a single optical property to its shared value, with one undo."""
+        if self.worker or not self.parts:
+            return
+        self.commit()
+        material = self.project['materials'][self.selection]
+        spectral = material.get('spectral', {})
+        for channel, overrides in list(spectral.items()):
+            overrides.pop(key, None)
+            if not overrides:
+                del spectral[channel]
+        if not spectral:
+            material.pop('spectral', None)
+        self.material_details()
+        self.refresh()
+        self.fields[key].setFocus()
+        self.fields[key].selectAll()
+
+    def _spectral_details(self, material):
+        spectral = material.get('spectral', {})
+        active = {channel for lamp in [self.project, *self.project.get('extra_sources', [])]
+                  if lamp.get('enabled', True)
+                  for channel, power in zip('RGB', lamp['mcd']) if power > 0}
+        for key, (box, summary, values) in self.spectral_rows.items():
+            covered = ''.join(ch for ch in 'RGB' if key in spectral.get(ch, {}))
+            inherits = ''.join(ch for ch in 'RGB' if ch not in covered)
+            self.fields[key].setEnabled(bool(inherits))
+            box.setVisible(bool(covered) and not self.controls[key].isHidden())
+            if not covered:
+                continue
+            if not inherits:
+                summary.setText('RGB 分色生效，通用值未使用')
+            elif active and active.isdisjoint(inherits):
+                summary.setText(f'通用值只供 {inherits} 使用，当前未点亮')
+            else:
+                summary.setText(f'{covered} 分色生效，{inherits} 用通用值')
+            actual = '   '.join(f"{ch}\u00a0{spectral.get(ch, {}).get(key, material[key]):.9g}" for ch in 'RGB')
+            values.setText(actual)
+            box.setToolTip(actual)
 
     def material_details(self):
         i = self.selection
@@ -1558,13 +1794,19 @@ class MainWindow(W.QMainWindow):
         for key in ('ior', 'mu_s', 'mu_a', 'loading', 'g'):
             self.controls[key].setVisible(glass)
         self.diffuser.setVisible(glass)
-        self.effective.setText(f"估算散射系数   {m['loading']*m['mu_s']/3:.5g} mm⁻¹")
+        self._spectral_details(m)
+        rgb = [dict(m, **m.get('spectral', {}).get(ch, {})) for ch in 'RGB']
+        scattering = [value['loading'] * value['mu_s'] / 3 for value in rgb]
+        estimate = (f'{scattering[0]:.5g}' if len(set(scattering)) == 1 else
+                    '  '.join(f'{ch} {value:.5g}' for ch, value in zip('RGB', scattering)))
+        self.effective.setText(f'估算散射系数   {estimate} mm⁻¹')
         if glass:
             self.mat_note.setText('散射系数按添加量线性估算，3‰ 为参考点。材料光学参数均需实测标定。')
         elif m['kind'] == 'opaque':
-            self.mat_note.setText(
-                f"漫反射占反射光的 {1-m['specular']:.1%}。光线在表面反射或被吸收，反射参数待实测。"
-            )
+            diffuse = [1-value['specular'] for value in rgb]
+            fraction = (f'{diffuse[0]:.1%}' if len(set(diffuse)) == 1 else
+                        '  '.join(f'{ch} {value:.1%}' for ch, value in zip('RGB', diffuse)))
+            self.mat_note.setText(f'漫反射占反射光的 {fraction}。光线在表面反射或被吸收，反射参数待实测。')
         else:
             self.mat_note.setText('此实体保留在三维预览中，仿真时光线直接穿过。')
 
@@ -1573,11 +1815,21 @@ class MainWindow(W.QMainWindow):
         if m.get('surfaces'):
             self.mat_note.setText(self.mat_note.text() + f" 已配置 {len(m['surfaces'])} 条表面规则。")
 
-    def pick_part(self, i, *_):
+    def pick_part(self, i, *_, keep_page=False):
         if self.loading or not 0 <= i < len(self.parts):
             return
+        if self.view.focused_face and self.view.focused_face[0] != i:
+            self._clear_receiver_focus()
         self.selection = i
-        self.page_stack.setCurrentIndex(0)
+        if keep_page:
+            item = self.part_items[i]
+            if item.isHidden():
+                self.search.clear()
+            with C.QSignalBlocker(self.tree):
+                self.tree.setCurrentItem(item)
+                self.tree.scrollToItem(item)
+        else:
+            self.page_stack.setCurrentIndex(0)
         self.loading = True
         try:
             m = self.project['materials'][i]
@@ -1615,8 +1867,7 @@ class MainWindow(W.QMainWindow):
         self.root_item = root = node(self.tree, self.current_name, 'file', 'root', True)
         self.group = node(root, f'装配体  ({len(self.parts)})' if self.parts else '待导入模型', 'cube', 'group', True)
         for i, part in enumerate(self.parts):
-            item = node(self.group, part['name'], 'cube', i)
-            item.setToolTip(0, f"{part['name']}    /    {len(part['mesh']):,} 个三角面")
+            item = node(self.group, self.display_name(i), 'cube', i)
             item.setToolTip(1, '单击切换可见性，仅影响显示')
             self.part_items.append(item)
             self.row_labels(i)
@@ -1648,7 +1899,8 @@ class MainWindow(W.QMainWindow):
         )
         item.setForeground(0, G.QColor(INK if self.view.visible[i] else '#8497aa'))
         source = self.project['materials'][i].get('library_name')
-        item.setToolTip(0, f"{self.parts[i]['name']}  /  {KINDS[kind]}  /  {len(self.parts[i]['mesh']):,} 个三角面"
+        size = ' × '.join(f'{v:.4g}' for v in np.diff(self.parts[i]['bbox'], axis=0)[0])
+        item.setToolTip(0, f"{self.display_name(i)}  /  {KINDS[kind]}  /  {len(self.parts[i]['mesh']):,} 个三角面\n{size} mm"
                         + (f'\n来源材料  ·  {source}' if source else ''))
 
     def filter_parts(self, query):
@@ -1695,6 +1947,8 @@ class MainWindow(W.QMainWindow):
 
     def part_menu(self, i, tri, pos):
         if self.worker is not None or self.loading or not self.project:
+            return
+        if not self.finish_batch_pick():
             return
         self._cancel_receiver_pick()
         if i < 0:
@@ -1772,6 +2026,7 @@ class MainWindow(W.QMainWindow):
             command()
 
     def hide_part(self, i):
+        self._clear_receiver_focus()
         self.view.visible[i] = not self.view.visible[i]
         self.row_labels(i)
         self.view.update()
@@ -1779,6 +2034,7 @@ class MainWindow(W.QMainWindow):
     def visibility(self, solo):
         if not self.project:
             return
+        self._clear_receiver_focus()
         for i in range(len(self.parts)):
             self.view.visible[i] = not solo or i == self.selection
             self.row_labels(i)
@@ -1825,7 +2081,8 @@ class MainWindow(W.QMainWindow):
             ('三维模型', '左键拖动旋转，右键单击打开菜单，右键拖动平移，滚轮缩放。按 F 适配窗口。'),
             ('视角', '单击方向立方体切换朝向，比例保持不变。单击小房子恢复初始视图。'),
             ('面接收器', '右键单击实体面并选择“设为面接收器”，或在接收器面板中选面。Esc 取消选面。'),
-            ('结果叠加', '各入射面同时显示照度云图，悬停读数。双击接收器表中的照度行可单独查看该面。'),
+            ('连续选面', '接收器 → 连续选面，逐个单击，重复单击移除。勾选测量项后统一应用，Esc 取消。'),
+            ('结果叠加', '双击照度行查看二维图或单独查看三维表面。单面查看时可直接导出该面 CSV，Esc 返回装配。'),
             ('Shift + 单击', '选取真实几何面，编辑粗糙度、涂层或反射角分布。虚拟剖面不可赋值。'),
             ('Ctrl + M', '打开材料库。可独立管理和导入导出 JSON、CSV，也可给选中零件应用材料。'),
             ('工程工具', '光源阵列设置各灯，观察设置可启用有限入瞳。'),
@@ -1895,6 +2152,7 @@ class MainWindow(W.QMainWindow):
             if mcd > 0:
                 self.previous_mcd[i] = mcd
         self.source_details()
+        self._check_screen()
 
     def history(self, delta):
         if self.worker or not self.project:
@@ -2018,7 +2276,10 @@ class MainWindow(W.QMainWindow):
                     self.show_properties(0)
                     self.status.setText(f'已更新零件材料，按 {RUN_HINT} 重新仿真')
                 if purpose == 'face_receiver':
-                    self.show_properties(2)
+                    # Keep the actual target selected in the tree while showing its receivers.
+                    if self.right.isHidden():
+                        self.toggle_panel(1)
+                    self.page_stack.setCurrentIndex(2)
                     self.status.setText(f"已更新零件 {i} · CAD 面 {d.spec['id']}，按 {RUN_HINT} 重新仿真后查看接收器明细")
         except Exception as e:
             self.error('无法应用光学设置', str(e), traceback.format_exc())
@@ -2040,32 +2301,200 @@ class MainWindow(W.QMainWindow):
             self.edit_optics('surface', tri)
 
     def _start_receiver_pick(self):
+        if not self.finish_batch_pick():
+            return
+        self._cancel_receiver_pick()
         self.show_properties(2)
         self.pick_receiver.setChecked(True)
 
     def _cancel_receiver_pick(self):
         self.pick_receiver.setChecked(False)
+        self.batch_pick.setChecked(False)
+
+    def _receiver_page_changed(self):
+        # Pause a batch while inspecting another panel. Its faces are still
+        # pending until explicitly applied or cancelled.
+        if self.batch_pick.isChecked():
+            active = self.pages.currentIndex() == 0 and self.page_stack.currentIndex() == 2
+            self.view.set_receiver_mode(active)
+            self.cancel_pick.setEnabled(active)
+            if active:
+                self._clear_receiver_focus()
+                self._show_batch_faces()
+            else:
+                self.view.clear_face()
+                self.view_settings()
+        else:
+            self.pick_receiver.setChecked(False)
 
     def _receiver_mode(self, enabled):
         if enabled:
             self.pages.setCurrentIndex(0)
+            self._clear_receiver_focus()
         else:
             self.picking_optimization = False
+        self.batch_pick.setVisible(not enabled)
         self.pick_receiver.setText('取消选面    Esc' if enabled else '在三维模型上选面')
         self.cancel_pick.setEnabled(enabled)
         self.view.set_receiver_mode(enabled)
         self.view_settings()
 
+    def _batch_mode(self, enabled):
+        self.pick_receiver.setVisible(not enabled)
+        self.receiver_note.setVisible(not enabled)
+        self.batch_box.setVisible(enabled)
+        self.batch_apply.setVisible(enabled)
+        self.batch_pick.setText('取消选面  Esc' if enabled else '连续选面')
+        if enabled:
+            self.pages.setCurrentIndex(0)
+            self._receiver_page_changed()
+        else:
+            self.batch_faces.clear()
+            self.view.clear_face()
+            self.view.set_receiver_mode(False)
+            self.cancel_pick.setEnabled(False)
+            self.view_settings()
+
+    def _batch_summary(self):
+        keys = list(self.batch_faces)
+        self.batch_summary.setToolTip('\n'.join(f'零件 {i} · 面 {fid}' for i, fid in keys))
+        groups = {}
+        for i, fid in keys[-8:]:
+            groups.setdefault(i, []).append(str(fid))
+        lines = [f"零件 {i} · 面 {'、'.join(ids)}" for i, ids in groups.items()]
+        if len(keys) > 8:
+            lines.insert(0, f'另有 {len(keys)-8} 面，悬停查看全部')
+        self.batch_summary.setText('\n'.join(lines) or '单击模型上的面，再次单击可移除。')
+        measurement = self.batch_incident.isChecked() or self.batch_flux.isChecked()
+        self.batch_warning.setText('请至少选择一项测量。')
+        self.batch_warning.setVisible(not measurement)
+        self.batch_back.setEnabled(bool(keys))
+        self.batch_apply.setEnabled(bool(keys) and measurement)
+        self.batch_apply.setText(f'应用所选 ({len(keys)})')
+
+    def _show_batch_faces(self):
+        self.view.highlight_faces((i, ids) for (i, _), ids in self.batch_faces.items())
+        self._batch_summary()
+        self.view_settings()
+
+    def _batch_back(self):
+        if self.batch_faces:
+            self.batch_faces.popitem()
+            if self.batch_faces:
+                self.pick_part(next(reversed(self.batch_faces))[0], keep_page=True)
+            self._show_batch_faces()
+
+    def _toggle_batch_face(self, i, tri):
+        from transport_dialog import picked_face
+        try:
+            spec, indices = picked_face(self.project, self.parts, i, tri)
+        except ValueError as exc:
+            self.batch_warning.setText(str(exc))
+            self.batch_warning.show()
+            return
+        key = spec['part'], spec['id']
+        if key in self.batch_faces:
+            del self.batch_faces[key]
+        else:
+            self.batch_faces[key] = indices
+        self.pick_part(i, keep_page=True)
+        self._show_batch_faces()
+
+    def _confirm_batch_move(self, conflict):
+        prompt = W.QMessageBox(W.QMessageBox.Question, '接收面与主屏冲突', conflict.message, parent=self)
+        prompt.setDetailedText(conflict.details)
+        move = prompt.addButton('外移主屏并应用', W.QMessageBox.AcceptRole)
+        prompt.setDefaultButton(prompt.addButton('返回选面', W.QMessageBox.RejectRole))
+        prompt.exec_()
+        accepted = prompt.clickedButton() is move
+        prompt.deleteLater()
+        return accepted
+
+    def _apply_batch(self):
+        from transport_config import check_transport, screen_conflict, set_incident_faces, watch_name
+        if self.worker or not self.batch_faces or not self.batch_apply.isEnabled():
+            return False
+        self.commit()
+        cfg = deepcopy(self.project)
+        maps = incident_faces(cfg)
+        watched = cfg.get('watch_faces', [])
+        existing_maps = {(f['part'], f['id']) for f in maps}
+        existing_flux = {(f['part'], f['id']) for f in watched}
+        used = {f['name'] for f in watched}
+        used.add((cfg.get('aux_screen') or {}).get('name'))
+        for i, fid in self.batch_faces:
+            if self.batch_incident.isChecked() and (i, fid) not in existing_maps:
+                maps.append(dict(part=i, id=fid))
+            if self.batch_flux.isChecked() and (i, fid) not in existing_flux:
+                name = watch_name(i, fid, used)
+                used.add(name)
+                watched.append(dict(part=i, id=fid, name=name))
+        if len(maps) > len(existing_maps):
+            set_incident_faces(cfg, maps)
+        if len(watched) > len(existing_flux):
+            cfg['watch_faces'] = watched
+        try:
+            conflict = screen_conflict(cfg, self.parts, maps)
+            if conflict:
+                if not self._confirm_batch_move(conflict):
+                    return False
+                move_screen_outside(cfg, conflict)
+            check_transport(cfg, self.parts)
+        except ValueError as exc:
+            self.batch_warning.setText(str(exc))
+            self.batch_warning.show()
+            return False
+        count = len(self.batch_faces)
+        last_part = next(reversed(self.batch_faces))[0]
+        self._cancel_receiver_pick()
+        self.pick_part(last_part, keep_page=True)
+        if self.project == cfg:
+            self.status.setText(f'所选 {count} 面已有相应测量，未重复添加')
+            return True
+        self.project = cfg
+        self.reload_edit()
+        message = (f"已应用 {count} 面，新增照度 {len(maps)-len(existing_maps)} 面、"
+                   f"光通量 {len(watched)-len(existing_flux)} 面，按 {RUN_HINT} 重算")
+        self.status.setText(message)
+        self.append_log(message)
+        return True
+
+    def finish_batch_pick(self):
+        if not self.batch_faces:
+            return True
+        prompt = W.QMessageBox(W.QMessageBox.Question, '连续选面',
+                                f'有 {len(self.batch_faces)} 个待应用的接收面，如何处理？', parent=self)
+        apply = prompt.addButton('应用所选', W.QMessageBox.AcceptRole)
+        apply.setEnabled(self.batch_apply.isEnabled())
+        discard = prompt.addButton('放弃所选', W.QMessageBox.DestructiveRole)
+        prompt.setDefaultButton(prompt.addButton('继续选面', W.QMessageBox.RejectRole))
+        prompt.exec_()
+        choice = prompt.clickedButton()
+        prompt.deleteLater()
+        if choice is discard:
+            self._cancel_receiver_pick()
+            return True
+        self.show_properties(2)
+        self.pages.setCurrentIndex(0)
+        return choice is apply and self._apply_batch()
+
     def receiver_selected(self, i, tri):
+        if self.worker is not None or not 0 <= i < len(self.parts):
+            return
+        if self.batch_pick.isChecked():
+            self._toggle_batch_face(i, tri)
+            return
         optimize = self.picking_optimization
         self._cancel_receiver_pick()
-        if self.worker is None and 0 <= i < len(self.parts):
-            if optimize:
-                self.optimize_face(i, tri)
-            else:
-                self.edit_optics('face_receiver', tri, part=i)
+        if optimize:
+            self.optimize_face(i, tri)
+        else:
+            self.pick_part(i, keep_page=True)
+            self.edit_optics('face_receiver', tri, part=i)
 
     def start_optimization_pick(self):
+        if not self.finish_batch_pick():
+            return
         self._cancel_receiver_pick()
         self.picking_optimization = True
         self.pick_receiver.setChecked(True)
@@ -2095,9 +2524,11 @@ class MainWindow(W.QMainWindow):
         self.edit_optics('transport')
 
     def replicate(self):
-        if self.worker is not None or not self.project:
+        if self.worker is not None or not self.project or not self.finish_batch_pick():
             return
         self.commit()
+        if not self._screen_ready():
+            return
         cfg=self.project
         try:
             seeds=adaptive.replicate_seeds(cfg)
@@ -2133,21 +2564,60 @@ class MainWindow(W.QMainWindow):
         surfaces = self.result.get('incident_surfaces') if self.result else None
         return bool(surfaces and surfaces[index] is not None)
 
-    def show_receiver(self,i,col):
-        item=self.receivers.item(i,0)
-        mode=item.data(Qt.UserRole) if item else None
-        if mode and self.result:
-            index = incident_index(mode)
-            if index is not None and self._is_surface(index):
-                if self.receiver_layer.isEnabled():
-                    self.pages.setCurrentIndex(0)
-                    self.receiver_layer.setCurrentIndex(self.receiver_layer.findData('incident'))
-                    row = self.result['incident_results'][index]
-                    self.mark(f"零件 {row['part']} · 面 {row['id']}    面积 {row['area_mm2']:.5g} mm²    "
-                              f"平均照度 {row['metrics_lx']['mean']:,.5g} lx")
-                else:
-                    self.mark('工程已修改，请重新仿真后查看表面照度')
-                return
+    def _clear_receiver_focus(self):
+        if self.view.focused_face is None:
+            return
+        self.view.leave_receiver()
+        self._focused_surface = None
+        self.exit_face.hide()
+        self.exit_face_key.setEnabled(False)
+        self._export_labels()
+        self.view_settings()
+
+    def _export_labels(self):
+        # The 2D selector may still point to an unrelated plane in the background.
+        title = self.map_mode.currentText()
+        face = self.view.focused_face
+        self.image_action.setText(f'二维分布图 · {title} · PNG')
+        self.profile_action.setText(f'二维剖面 · {title} · CSV')
+        self.image_action.setEnabled(face is None)
+        self.profile_action.setEnabled(face is None)
+        self.matrix_action.setEnabled(face is None or self._focused_surface is not None)
+        if face is None:
+            self.matrix_action.setText(f'二维矩阵 · {title} · CSV')
+        elif self._focused_surface is not None:
+            self.matrix_action.setText('当前表面照度 · 零件 %d · 面 %d · CSV' % face)
+        else:
+            self.matrix_action.setText('整面通量见仿真统计 JSON')
+
+    def show_receiver(self, i, col):
+        item = self.receivers.item(i, 0)
+        mode = item.data(Qt.UserRole) if item else None
+        if not mode or not self.result or self.worker or self.cfg != self.project or self.edit_pending:
+            return
+        if not self.finish_batch_pick() or self.cfg != self.project:
+            return
+        self._cancel_receiver_pick()
+        index = incident_index(mode)
+        watch = item.data(Qt.UserRole + 1)
+        if index is not None:
+            face = self.result['incident_results'][index]
+        else:
+            face = watch
+        if face:
+            self.pick_part(face['part'], keep_page=True)
+        if watch or (index is not None and self._is_surface(index)):
+            self.pages.setCurrentIndex(0)
+            layer = ('absorbed' if col == 3 else 'flux') if watch else 'incident'
+            self.receiver_layer.setCurrentIndex(self.receiver_layer.findData(layer))
+            self.view.focus_receiver(face['part'], face['id'])
+            self._focused_surface = index
+            self.exit_face.show()
+            self.exit_face_key.setEnabled(True)
+            self._export_labels()
+            self.view_settings()
+        else:
+            self._clear_receiver_focus()
             self.map_mode.setCurrentIndex(self.map_mode.findData(mode))
             self.pages.setCurrentIndex(1)
 
@@ -2180,38 +2650,61 @@ class MainWindow(W.QMainWindow):
                 combo.setCurrentIndex(combo.findData(selected))
 
     def fill_receivers(self):
-        self.receivers.setRowCount(0)
+        table = self.receivers
+        table.setRowCount(0)
         self.surface_export.clear()
         self.surface_export.menuAction().setVisible(False)
-        r=self.result
+        r = self.result
         if not r:
             return
-        def add(name,kind,total,absorbed=None,stats=None,mode=None):
-            i=self.receivers.rowCount()
-            self.receivers.insertRow(i)
-            for j,value in enumerate([name,kind,f'{total:.7g}',f'{absorbed:.7g}' if absorbed is not None else '—',
-                                      f"{stats['uniformity']:.2%}" if stats else '—']):
-                cell=W.QTableWidgetItem(value)
-                cell.setData(Qt.UserRole,mode)
-                self.receivers.setItem(i,j,cell)
+
+        def add(name, kind, total, absorbed=None, stats=None, mode=None, watch=None, tip=''):
+            i = table.rowCount()
+            table.insertRow(i)
+            if stats:
+                unit = 'cd/m²' if mode == 'luminance' else 'lx'
+                tip += (f"\nP10 {stats['p10']:,.5g} {unit}    P90 {stats['p90']:,.5g} {unit}"
+                        f"    非零面元 {stats['nonzero_tiles']:,} / {stats['tiles']:,}")
+                if not stats['uniformity_valid']:
+                    tip += '\nP90 为零，无法计算均匀度。请核对暗区、增加光线数或降低分辨率。'
+            values = [name, kind, f'{total:.7g}', f'{absorbed:.7g}' if absorbed is not None else '—',
+                      uniformity_text(stats), watch['name'] if watch else '—']
+            for j, value in enumerate(values):
+                cell = W.QTableWidgetItem(value)
+                if j == 0:
+                    cell.setData(Qt.UserRole, mode)
+                    cell.setData(Qt.UserRole + 1, watch)
+                if tip:
+                    cell.setToolTip(tip.strip())
+                if j == 4 and stats and not stats['uniformity_valid']:
+                    cell.setForeground(G.QColor(GOLD))
+                table.setItem(i, j, cell)
+
         for j, f in enumerate(r.get('incident_results', [])):
             name = f"零件 {f['part']} · 面 {f['id']}"
             surface = self._is_surface(j)
-            add(name, '表面照度 · 双向' if surface else '入射照度', f['flux_lm'],
-                stats=f['metrics_lx'], mode=incident_mode(j))
+            stats = f['metrics_lx']
             if surface:
                 self.surface_export.menuAction().setVisible(True)
                 self.surface_export.addAction(name, lambda _=False, k=j: self.export_result('surface', k))
-                stats = f['metrics_lx']
                 tip = (f"{name}    {f['area_mm2']:.5g} mm²\n整面平均 {stats['mean']:,.5g} lx"
-                       f"    峰值 {stats['peak']:,.5g} lx\n按面积加权，含双向、多次入射。双击在三维模型上查看。")
-                for col in range(self.receivers.columnCount()):
-                    self.receivers.item(j, col).setToolTip(tip)
-        add('主出射屏','出射屏照度',r['captured'],stats=r.get('exit_metrics'),mode='total')
-        add('观察视锥 / 入瞳','亮度',r['cone_flux'],stats=r['metrics'],mode='luminance')
-        for name,flux in r.get('receiver_flux',{}).items():
-            abs_lm=r['receiver_absorbed'].get(name)
-            add(name,'界面双向入射' if abs_lm is not None else '辅助屏 · 空气传播',flux,abs_lm)
+                       f"    峰值 {stats['peak']:,.5g} lx\n按面积加权，含双向、多次入射。双击单面查看。")
+            else:
+                tip = f"{name}    沿 {self.cfg['axis']} 正向投影，双击查看二维图。"
+            add(name, '表面照度 · 双向' if surface else '入射照度', f['flux_lm'],
+                stats=stats, mode=incident_mode(j), tip=tip)
+        add('主出射屏', '出射屏照度', r['captured'], stats=r.get('exit_metrics'), mode='total')
+        add('观察视锥 / 入瞳', '亮度', r['cone_flux'], stats=r['metrics'], mode='luminance')
+        watched = {f['name']: f for f in self.cfg.get('watch_faces', [])}
+        table.setColumnHidden(5, not watched)
+        for name, flux in r.get('receiver_flux', {}).items():
+            face = watched.get(name)
+            if face:
+                target = f"零件 {face['part']} · 面 {face['id']}"
+                add(target, '界面双向入射', flux, r['receiver_absorbed'].get(name),
+                    mode='watch', watch=face, tip=f'{target}    监测名称  {name}\n双击查看光通量，双击吸收列查看吸收量。')
+            else:
+                add(name, '辅助屏 · 空气传播', flux)
 
     def configure_sources(self):
         self.edit_optics('sources')
@@ -2255,6 +2748,8 @@ class MainWindow(W.QMainWindow):
             self.error('无法打开参考对标', str(exc), traceback.format_exc())
 
     def assign(self, job):
+        self._clear_receiver_focus()
+        self.file_notice.hide()
         preserve = (
             job.task == 'simulate' and self.project is not None and self.project['cache'] == job.cfg['cache']
         )
@@ -2326,6 +2821,7 @@ class MainWindow(W.QMainWindow):
         self.spark.set_result(self.cfg, self.result)
         self.fill_receivers()
         self._sync_incident_maps(preserve)
+        self._export_labels()
         self.absorbed.setRowCount(0)
         if self.result is not None:
             self.show_results()
@@ -2352,6 +2848,21 @@ class MainWindow(W.QMainWindow):
         else:
             self.clear_results()
             self.append_log(self.current_name + '    ' + self.status.text())
+
+    def _file_feedback(self, message, tooltip=''):
+        self.file_notice.setText(message)
+        self.file_notice.setToolTip(tooltip)
+        self.file_notice.show()
+        self.notice_timer.start(4000)
+
+    def _show_stale(self, stale):
+        for widget in (self.metrics_stale, self.preview_stale, self.stale_note):
+            widget.setVisible(stale)
+        if stale:
+            self.stale_note.setText(
+                f"上次结果  ·  {self.result['total_rays']:,} 条光线    参数已更改，请按 {RUN_HINT} 重新仿真")
+        self.out_tabs.setTabText(0, '上次结果' if stale else '结果摘要')
+        self.out_tabs.setTabText(3, '接收器 · 上次' if stale else '接收器')
 
     def mark(self, message, color=GREEN, tooltip=''):
         self.badge.setText(message)
@@ -2434,7 +2945,7 @@ class MainWindow(W.QMainWindow):
         self.result_node.setText(
             0, '仿真结果' if valid else '上次结果' if self.result else '仿真结果  (待计算)'
         )
-        self.out_tabs.setTabText(0, '上次结果' if self.result and not valid else '结果摘要')
+        self._show_stale(self.result is not None and not valid)
         self.export.setToolTip(
             '导出当前工程的分布图、剖面、矩阵或统计' if valid else '请先运行当前参数，再导出结果'
         )
@@ -2448,6 +2959,7 @@ class MainWindow(W.QMainWindow):
         self.interval_note.hide()
         for card in self.cards.values():
             card.setText('—')
+            card.setToolTip('')
         for bar, value, percent in self.losses.values():
             bar.setValue(0)
             value.setText('—')
@@ -2488,6 +3000,11 @@ class MainWindow(W.QMainWindow):
             self.interval_note.setToolTip('约 95% 统计区间。' + conv['interval_note'])
             self.append_log(text.replace('\n','  /  ') + '  ·  约 95% 区间，预览光路取首批。')
         for key, value in self.cards.items():
+            if key == 'uniformity' and stats['p90'] == 0:
+                value.setText('—')
+                value.setToolTip('P90 为零，无法计算均匀度。请增加采样或降低分辨率。')
+                continue
+            value.setToolTip('')
             raw = stats[key]
             val = raw if key == 'mean' else 100 * raw
             value.setText(f'{val:,.2f}' if val == 0 or 0.01 <= val < 1e5 else f'{val:.3g}')
@@ -2514,7 +3031,7 @@ class MainWindow(W.QMainWindow):
         index = incident_index(mode)
         if index is not None or mode == 'total':
             stats = self.result['incident_results'][index]['metrics_lx'] if index is not None else self.result['exit_metrics']
-            return f"{self.map_mode.currentText()}   ·   均值 {stats['mean']:,.2f} lx   ·   P10/P90 {stats['uniformity']:.2%}   ·   分区 {stats['tile_mm']:.2g} mm"
+            return f"{self.map_mode.currentText()}   ·   均值 {stats['mean']:,.2f} lx   ·   P10/P90 {uniformity_text(stats)}   ·   分区 {stats['tile_mm']:.2g} mm"
         stats = self.result['metrics']
         scope = f"半径 {self.cfg['roi']:g} mm"
         if self.cfg.get('roi_mode') == 'face':
@@ -2607,9 +3124,12 @@ class MainWindow(W.QMainWindow):
             return
         self.progress.setValue(r['batch'])
         if self.worker.seeds:
-            info=f"复核 {r['batch']}/3    种子 {r['seed']}    {r['rays']:,} 条    亮度均匀度 {r['uniformity']:.2%}"
+            info = (f"复核 {r['batch']}/3    种子 {r['seed']}    {r['rays']:,} 条"
+                    f"    亮度均匀度 {uniformity_text(r)}")
             if r['incident_flux'] is not None:
-                info+=f"    入射 {r['incident_flux']:.7g} lm    照度均匀度 {r['incident_uniformity']:.2%}"
+                stats = dict(uniformity=r['incident_uniformity'],
+                             uniformity_valid=r.get('incident_uniformity_valid'))
+                info += f"    入射 {r['incident_flux']:.7g} lm    照度均匀度 {uniformity_text(stats)}"
             self.append_log(info)
             self.status.setText(info)
             return
@@ -2625,9 +3145,11 @@ class MainWindow(W.QMainWindow):
                 self.run_button.setText(' 正在停止…')
                 self.run_button.setEnabled(False)
             return
-        if not self.parts:
+        if not self.parts or not self.finish_batch_pick():
             return
         self.commit()
+        if not self._screen_ready():
+            return
         self.launch('simulate', self.project)
 
     def finish(self):
@@ -2666,6 +3188,8 @@ class MainWindow(W.QMainWindow):
         return self.project is not None and (self.project_path is None or self.project != self.saved)
 
     def confirm(self):
+        if not self.finish_batch_pick():
+            return False
         self.commit()
         if not self.has_unsaved_changes():
             return True
@@ -2723,7 +3247,7 @@ class MainWindow(W.QMainWindow):
             api.write(folder / 'recipe.json', dict(schema_version='2.0', extends='project.json',
                       roles=roles, overrides={}))
             self.append_log(f'已导出 AI 工程、网格、参数清单和配方    {folder}')
-            self.mark('已导出 AI 工程包', BLUE, str(folder))
+            self._file_feedback('已导出 AI 工程包', str(folder))
         except Exception as exc:
             self.error('导出 AI 工程包失败', str(exc))
 
@@ -2804,10 +3328,12 @@ class MainWindow(W.QMainWindow):
         return moved
 
     def save_project(self, *, save_as=False):
-        if self.project is None or self.worker is not None:
+        if self.project is None or self.worker is not None or not self.finish_batch_pick():
             return False
         try:
             self.commit()
+            if not self._screen_ready():
+                return False
             from assembly import validate
             from raylab_ai import schema
 
@@ -2862,7 +3388,7 @@ class MainWindow(W.QMainWindow):
             self.refresh()
             self.append_log(f'已保存工程    {path}')
             status = '已保存单文件工程' if bundled else '已保存 JSON  ·  请保留引用的文件'
-            self.mark(status if self.parts else '已保存  ·  待导入模型', BLUE, str(path))
+            self._file_feedback(status if self.parts else '已保存  ·  待导入模型', str(path))
             return True
         except Exception as exc:
             self.error('工程保存失败', str(exc))
@@ -2872,6 +3398,10 @@ class MainWindow(W.QMainWindow):
         self.commit()
         if not self.result or self.cfg != self.project or self.worker is not None:
             return
+        if fmt == 'csv' and self.view.focused_face is not None:
+            if self._focused_surface is None:
+                return
+            fmt, surface_index = 'surface', self._focused_surface
         try:
             mode = self.map_mode.currentData()
             method = self.method.currentData()
@@ -2966,6 +3496,11 @@ class MainWindow(W.QMainWindow):
                     incident_results=self.result.get('incident_results', []),
                     receiver_flux_lm=self.result.get('receiver_flux'),
                     receiver_absorbed_lm=self.result.get('receiver_absorbed'),
+                    watch_results=[
+                        dict(f, flux_lm=self.result['receiver_flux'][f['name']],
+                             absorbed_lm=self.result['receiver_absorbed'][f['name']])
+                        for f in self.cfg.get('watch_faces', [])
+                    ],
                     surface_flux_lm={k:self.result[k].tolist() for k in ('part_incident','part_reflected','part_transmitted','part_surface_absorbed','part_unresolved') if k in self.result},
                     part_absorbed_lm=np.asarray(self.result['part_absorbed']).tolist(),
                     rgb_flux_lm=np.asarray(self.result['channel_flux']).tolist(),
@@ -2977,7 +3512,7 @@ class MainWindow(W.QMainWindow):
                 path.write_text(
                     json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False), encoding='utf-8'
                 )
-            self.mark('已导出 ' + ext.upper())
+            self._file_feedback('已导出 ' + ext.upper(), str(path))
         except Exception as exc:
             self.error('导出失败', str(exc))
 

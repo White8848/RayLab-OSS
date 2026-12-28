@@ -1,9 +1,15 @@
 """Geometry-based detector and medium definitions, shared by all transports."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
 import numpy as np
 
 MAX_INCIDENT_FACES = 512
 # Limit the combined float64 fields to 128 MiB before worker copies and RGB outputs.
 MAX_INCIDENT_CELLS = 16 * 1024**2
+SCREEN_TOLERANCE = 1.e-6
+SCREEN_GAP = 0.01  # mm, one position step in the workbench
 
 
 def is_surface(low, high):
@@ -13,7 +19,17 @@ def is_surface(low, high):
 
 def before_screen(cfg, low, high):
     center = cfg['detector']['XYZ'.index(cfg['axis'][1])]
-    return (center - high if cfg['axis'][0] == '+' else low - center) > 1.e-6
+    return (center - high if cfg['axis'][0] == '+' else low - center) > SCREEN_TOLERANCE
+
+
+def watch_name(part, fid, used=()):
+    """Stable default across single picks, batch picks and table edits."""
+    title = f'零件 {part}  ·  CAD 面 {fid}'
+    name, suffix = title, 2
+    while name in used:
+        name = f'{title} ({suffix})'
+        suffix += 1
+    return name
 
 
 def surface_cell(a, b, c, start, m, cuts, node):
@@ -86,6 +102,81 @@ def face_indices(parts, spec):
         raise ValueError(f'零件 {i} 不存在 CAD 面 {fid}')
     return i, idx
 
+
+@dataclass(frozen=True)
+class ScreenConflict:
+    axis: int
+    target: float
+    message: str
+    details: str
+    faces: tuple
+    aux_target: float | None
+
+
+def _screen_move(cfg, edge, faces):
+    letter = cfg['axis'][1]
+    axis = 'XYZ'.index(letter)
+    sign = 1 if cfg['axis'][0] == '+' else -1
+    current = cfg['detector'][axis]
+    target = round(edge + sign * SCREEN_GAP, 9)
+    aux, aux_target = cfg.get('aux_screen'), None
+    if aux and (aux['center'][axis] - target) * sign < 0:
+        # Leave a legal auxiliary screen in place. If overtaken, keep its relative spacing.
+        gap = (aux['center'][axis] - current) * sign
+        aux_target = target + sign * (gap if gap >= 0 else SCREEN_GAP)
+    subject = f'{len(faces)} 个入射面与主屏冲突' if faces else '主屏未越过装配外沿'
+    message = (f'{subject}。当前 {letter} = {current:.9g} mm，'
+               f'{cfg["axis"]} 边界 {edge:.9g} mm，建议移至 {target:.9g} mm。')
+    if aux_target is not None:
+        message += f'辅助屏将同步移至 {aux_target:.9g} mm。'
+    details = [message, f'主屏应沿 {cfg["axis"]} 超出边界，保留大于 {SCREEN_TOLERANCE:g} mm 的空气间距。']
+    details.extend(f'零件 {part} · 面 {fid}' for part, fid in faces)
+    return ScreenConflict(axis, target, message, '\n'.join(details), tuple(faces), aux_target)
+
+
+def screen_conflict(cfg, parts, faces=None):
+    """Report only incident maps. Whole-face flux monitors need no screen clearance."""
+    axis = 'XYZ'.index(cfg['axis'][1])
+    positive = cfg['axis'][0] == '+'
+    conflicts = {}
+    for spec in incident_faces(cfg) if faces is None else faces:
+        part, indices = face_indices(parts, spec)
+        z = np.asarray(parts[part]['mesh'])[indices, :, axis]
+        low, high = float(z.min()), float(z.max())
+        if not before_screen(cfg, low, high):
+            conflicts[part, spec['id']] = high if positive else low
+    if not conflicts:
+        return None
+    edge = (max if positive else min)(conflicts.values())
+    return _screen_move(cfg, edge, conflicts)
+
+
+def screen_clearance(cfg, parts):
+    """Before the first map is bound, suggest a position outside the active assembly."""
+    if not parts:
+        return None
+    if cfg.get('incident_face'):
+        return screen_conflict(cfg, parts)
+    axis = 'XYZ'.index(cfg['axis'][1])
+    positive = cfg['axis'][0] == '+'
+    bounds = [float(part['bbox'][int(positive)][axis])
+              for part, material in zip(parts, cfg['materials']) if material['kind'] != 'ignore']
+    if not bounds:
+        return None
+    edge = (max if positive else min)(bounds)
+    return None if before_screen(cfg, edge, edge) else _screen_move(cfg, edge, ())
+
+
+def move_screen_outside(cfg, conflict):
+    """Apply an explicit repair to the editable copy, never to solver inputs implicitly."""
+    cfg['detector'] = list(cfg['detector'])
+    cfg['detector'][conflict.axis] = conflict.target
+    if conflict.aux_target is not None:
+        center = list(cfg['aux_screen']['center'])
+        center[conflict.axis] = conflict.aux_target
+        cfg['aux_screen'] = dict(cfg['aux_screen'], center=center)
+
+
 def check_transport(cfg, parts):
     mats = cfg['materials']
     def check(i, glass=False):
@@ -139,7 +230,9 @@ def check_transport(cfg, parts):
                 z = np.asarray(parts[i]['mesh'])[idx, :, axis]
                 low, high = float(z.min()), float(z.max())
                 if not before_screen(cfg, low, high):
-                    raise ValueError(f"零件 {i} · 面 {f['id']} 的所有点都须位于主出射屏内侧，并保留空气间距")
+                    conflict = screen_conflict(cfg, parts, incident)
+                    raise ValueError(f"零件 {i} · 面 {f['id']} 须位于主出射屏内侧并保留空气间距。"
+                                     + conflict.message)
                 if is_surface(low, high):
                     from surface_receiver import facets
                     facets(parts[i], f, idx, cfg['pixels'])

@@ -29,6 +29,16 @@ FLUXES = (
 )
 
 
+def ray_budget(project, channels):
+    """Describe the same sampling budget in the trace and source editors."""
+    if project.get('auto_mode') != 'adaptive':
+        return f"共 {project.get('rays', 1) * channels:,} 条光线"
+    batch = project.get('auto_batch', DEFAULTS['auto_batch']) * channels
+    minimum = project.get('auto_min', DEFAULTS['auto_min']) * batch
+    maximum = project.get('auto_max', DEFAULTS['auto_max']) * batch
+    return f'每批 {batch:,} 条\n最少 {minimum:,} 条  ·  最多 {maximum:,} 条'
+
+
 def settings(project):
     values = {k: project.get(k, v) for k, v in DEFAULTS.items()}
     if values['auto_mode'] not in ('fixed', 'adaptive'):
@@ -52,6 +62,8 @@ def settings(project):
 
 
 def summary(record):
+    if record.get('p90') == 0:
+        return "U — (P90=0) · 不确定性待估"
     if record['u_half95'] is None:
         return f"U {record['uniformity']:.2%} · 不确定性待估"
     return f"U {record['uniformity']:.2%} ± {100*record['u_half95']:.3f} 个百分点"
@@ -198,8 +210,10 @@ def solve(project, *, cancelled=None, on_row=None, simulate=None, parts=None, se
             row = dict(batch=count, seed=seed, rays=result['total_rays'],
                        backend=result['backend'], mean=result['metrics']['mean'],
                        uniformity=result['metrics']['uniformity'],
+                       uniformity_valid=result['metrics'].get('uniformity_valid', True),
                        incident_flux=result.get('incident_flux'),
                        incident_uniformity=result.get('incident_metrics',{}).get('uniformity'),
+                       incident_uniformity_valid=result.get('incident_metrics',{}).get('uniformity_valid'),
                        truncated=result['truncated'])
             rows.append(row)
             if on_row:

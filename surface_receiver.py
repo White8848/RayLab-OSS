@@ -127,4 +127,5 @@ def metrics(lux, area):
     p10, p90 = lux[order[np.searchsorted(cumulative, cumulative[-1] * np.array([.1, .9]))]]
     cv = math.sqrt(float(np.dot((lux - mean)**2, area)) / total) / mean if mean else 0.
     return dict(mean=mean, peak=float(lux.max()), p10=float(p10), p90=float(p90),
-                uniformity=float(p10 / p90) if p90 else 0., cv=cv, tiles=int(len(lux)))
+                uniformity=float(p10 / p90) if p90 else 0., uniformity_valid=bool(p90 > 0),
+                nonzero_tiles=int(np.count_nonzero(lux)), cv=cv, tiles=int(len(lux)))

@@ -3,6 +3,7 @@ from copy import deepcopy
 import math
 from pathlib import Path
 
+from adaptive_trace import ray_budget
 from app_paths import DIALOG_DIR
 from light_sources import emitter_list, array_copies, source_basis, summary, angular_info
 from ui_kit import (C, W, Qt, STYLE, Decimal, Integer, BLUE, GOLD, INK, GREY, Combo,
@@ -105,7 +106,7 @@ class SourceDialog(W.QDialog):
         self.resize(min(screen.width()-48, 1016), min(screen.height()-76, 694))
         self.axis = project["axis"]
         self.materials = project.get("materials", [])
-        self.samples = project.get("rays", 1)
+        self.sampling = project
         self.lamps = emitter_list(project)
         self.loading = False
         self.index = 0
@@ -227,6 +228,7 @@ class SourceDialog(W.QDialog):
         layout.addWidget(middle, 1)
         foot, h = panel("foot", (14, 9, 14, 9), 8, True)
         self.totals = label("", 12, INK)
+        self.totals.setWordWrap(True)
         self.totals.setSizePolicy(W.QSizePolicy.Ignored, W.QSizePolicy.Preferred)
         h.addWidget(self.totals, 1)
         h.addWidget(_button("取消", self.reject))
@@ -438,7 +440,7 @@ class SourceDialog(W.QDialog):
             current, _ = summary(dict(lamp, axis=self.axis, materials=self.materials))
             self.title.setText(f"LED {self.index+1}    ·    {current:.5g} lm")
             self.totals.setText(f"{len(self.lamps)} 颗 LED    ·    点亮 {count} 个通道    ·    "
-                                f"{flux:.6g} lm    ·    共 {self.samples * count:,} 条光线")
+                                f"{flux:.6g} lm    ·    {ray_budget(self.sampling, count)}")
             self.state.setText("所有光源已关闭，可继续编辑。运行前至少点亮一个通道。" if count == 0 else "")
             self.apply.setEnabled(True)
         except (ValueError, OSError) as exc:

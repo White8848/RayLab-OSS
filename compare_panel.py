@@ -519,7 +519,10 @@ class ComparePanel(W.QWidget):
         for i, (key, _, _) in enumerate(self.rows, 1):
             cells = ["—"] * 4
             change = 0.0
-            if ready and all(s.stats.get(key) is not None for s in (a, b)):
+            if ready and key == "uniformity" and any(s.stats.get("p90") == 0 for s in (a, b)):
+                for j, s in enumerate((a, b)):
+                    cells[j] = "— (P90=0)" if s.stats.get("p90") == 0 else f"{s.stats[key]:.2%}"
+            elif ready and all(s.stats.get(key) is not None for s in (a, b)):
                 x, y = (float(s.stats[key]) for s in (a, b))
                 rate = key in ("uniformity", "efficiency")
                 cells[0:2] = [f"{val:.2%}" if rate else _num(val) for val in (x, y)]

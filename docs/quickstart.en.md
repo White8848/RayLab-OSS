@@ -6,14 +6,14 @@ RayLab is a desktop and command-line tool for non-sequential Monte Carlo ray tra
 
 ## Download RayLab
 
-[RayLab 0.1.0 Beta 6](https://github.com/White8848/RayLab-OSS/releases/tag/v0.1.0-beta.6) includes Python, Qt, STEP support and the CPU solver. Once installed, skip to [your first simulation](#trace-your-first-rays-without-a-cad-file).
+[RayLab 0.1.0 Beta 7](https://github.com/White8848/RayLab-OSS/releases/tag/v0.1.0-beta.7) includes Python, Qt, STEP support and the CPU solver. Once installed, skip to [your first simulation](#trace-your-first-rays-without-a-cad-file).
 
 | Platform | Installer | How to install | Checksum |
 | --- | --- | --- | --- |
-| Windows x64 | [Download EXE](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.6/RayLab-0.1.0-beta.6-windows-x64-setup.exe) | Run the installer and open **RayLab Beta** from Start. | [SHA-256](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.6/RayLab-0.1.0-beta.6-windows-x64-setup.exe.sha256) |
-| macOS 14 or later, Apple silicon | [Download DMG](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.6/RayLab-0.1.0-beta.6-macOS-arm64.dmg) | Open the disk image and drag **RayLab** to Applications. Experimental Metal acceleration requires M4 or newer. | [SHA-256](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.6/RayLab-0.1.0-beta.6-macOS-arm64.dmg.sha256) |
+| Windows x64 | [Download EXE](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.7/RayLab-0.1.0-beta.7-windows-x64-setup.exe) | Run the installer and open **RayLab Beta** from Start. | [SHA-256](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.7/RayLab-0.1.0-beta.7-windows-x64-setup.exe.sha256) |
+| macOS 14 or later, Apple silicon | [Download DMG](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.7/RayLab-0.1.0-beta.7-macOS-arm64.dmg) | Open the disk image and drag **RayLab** to Applications. Experimental Metal acceleration requires M4 or newer. | [SHA-256](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.7/RayLab-0.1.0-beta.7-macOS-arm64.dmg.sha256) |
 
-The Windows installer is unsigned. The Mac app has an ad hoc signature and has not been notarized by Apple. Your system may block the first launch. Compare the SHA-256 digest with the value on the [release page](https://github.com/White8848/RayLab-OSS/releases/tag/v0.1.0-beta.6) before installing.
+The Windows installer is unsigned. The Mac app has an ad hoc signature and has not been notarized by Apple. Your system may block the first launch. Compare the SHA-256 digest with the value on the [release page](https://github.com/White8848/RayLab-OSS/releases/tag/v0.1.0-beta.7) before installing.
 
 ## Create a project
 
@@ -24,7 +24,7 @@ Choose **新建工程** (New project). Press **Ctrl+N** on Windows or **⌘N** o
 
 An asterisk marks unsaved work. **Ctrl+S** chooses a location on first save, then updates the same file in its original format. Use **Ctrl+Shift+S** (Save As) to make a copy or switch formats. Use **⌘** in place of Ctrl on Mac.
 
-- The [current source build](#build-the-cpu-version-from-source) defaults to `.raylab` for new projects and Save As. Open or drag a `.raylab` or `.json` project into the workbench. A single `.raylab` ZIP file holds `project.json`, the NPZ mesh if present, and any referenced light distribution, ray and LightTools reference files. After saving, the workbench uses those copies. Changes to the original files do not sync automatically. Keep the original STEP and simulation results separately.
+- **Beta 7** defaults to `.raylab` for new projects and Save As. Open or drag a `.raylab` or `.json` project into the workbench. A single `.raylab` ZIP file holds `project.json`, the NPZ mesh if present, and any referenced light distribution, ray and LightTools reference files. After saving, the workbench uses those copies. Changes to the original files do not sync automatically. Keep the original STEP and simulation results separately.
 - The **Beta 6 installers** support JSON projects only. To share a `.raylab` project with a Beta 6 user, save it as `.json`. The workbench copies the bundled dependencies alongside the JSON. You can also open an existing JSON project and save a `.raylab` copy.
 
 ## Manage and exchange materials
@@ -91,6 +91,8 @@ Return to the main workbench. Drag in a `.step` or `.stp` file, or use **文件 
 | **追迹设置** | Set the ray count and sampling mode. Start with a small run to check alignment. |
 
 To map light on a part, right-click a CAD face, choose **设为面接收器…** (Set as face receiver) and enable **入射照度分布** (Incident illuminance). Place the main detector beyond the selected faces because it terminates rays. Run again and inspect **三维模型** (3D model). A ray can strike several faces, so adding their fluxes can count the same light more than once.
+
+To select several faces, choose **接收器 → 连续选面**. Click each face to add it, or click it again to remove it from the selection. Choose the measurements and click **应用所选** to apply them together. **Esc** cancels the pending selection. Double-click an illuminance row to inspect the projection or isolate the 3D surface. Check the face number in the export menu before saving a CSV.
 
 To move a project, copy the `.raylab` file or keep the JSON and its dependencies together with their relative paths intact. The command line, MCP and AI recipes still use JSON. After adding a model, save as `.json` or use **文件 → 导出 AI 工程包…** (File → Export AI project bundle) to create a folder with `project.json` and its dependencies.
 

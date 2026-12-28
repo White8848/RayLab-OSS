@@ -268,6 +268,10 @@ def roi_stats(img, width, radius, *, face_mask=None, include_tiles=False):
     return (
         dict(
             uniformity=float(p10 / p90 if p90 else 0.0),
+            # Preserve the numeric fallback for optimizers, but distinguish
+            # an undefined ratio from a measured zero in the UI and JSON.
+            uniformity_valid=bool(p90 > 0),
+            nonzero_tiles=int(np.count_nonzero(values)),
             cv=float(values.std() / values.mean() if values.mean() else 0.0),
             mean=float(avg),
             peak=float(values.max()),

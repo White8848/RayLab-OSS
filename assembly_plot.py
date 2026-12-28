@@ -9,6 +9,7 @@ from matplotlib.colors import LogNorm, Normalize, LinearSegmentedColormap
 from matplotlib.patches import Circle
 from matplotlib.ticker import MaxNLocator, FuncFormatter
 from desktop_ui import MACOS, TEXT_FONT
+from light_sources import source_basis
 from transport_config import incident_faces, surface_cell
 
 from studio_plot import BG, VIEW_BG, MUTED, GRID, CYAN, GOLD, axis_style, coord, scaled, bounded_lines
@@ -237,7 +238,7 @@ def draw_profile(figure, cfg, result, mode, method):
 
 @njit(cache=True, nogil=True)
 def _geometry(triangles, ids, axes, origins, palette, visible, cut_axis,
-              cut, scale, h, w, cx, cy, barycentric, ss, bounds):
+              cut, scale, h, w, cx, cy, barycentric, ss, bounds, focus):
     """Orthographic z buffer for the closed, outward-oriented CAD solids."""
     depth = np.full((h, w), -1.e30, np.float32)
     parts = np.full((h, w), -1, np.int32)
@@ -250,7 +251,9 @@ def _geometry(triangles, ids, axes, origins, palette, visible, cut_axis,
     left, top, right, bottom = w, h, 0, 0
     for i in range(len(triangles)):
         p = ids[i]
-        if not visible[p]:
+        # A receiver inspection temporarily isolates even an occluded or
+        # hidden face. Preserve the original triangle IDs for probes and picks.
+        if not (focus[i] if focus.size else visible[p]):
             continue
         t = triangles[i]
         crosses_cut = False
@@ -418,7 +421,8 @@ def _paint_edges(rgba, parts, triangle_at, depth, facing, marked, selected, face
             if tri >= 0 and marked[tri]:
                 for ox,oy in ((-pad,0),(pad,0),(0,-pad),(0,pad)):
                     other = triangle_at[py+oy,px+ox]
-                    if other < 0 or not marked[other]:
+                    # Highlight the CAD boundary even when both faces are selected.
+                    if edge or contour or other < 0 or not marked[other]:
                         rgba[py,px,0], rgba[py,px,1], rgba[py,px,2] = 255, 237, 148
                         break
                 else:
@@ -447,11 +451,15 @@ def _paint_strips(paint, args, bounds):
 
 
 def _raster(triangles, ids, axes, origins, palette, visible, selected, cut_axis,
-            cut, scale, h, w, cx, cy, marked, barycentric=None, face_ids=None, ss=1., bounds=None):
+            cut, scale, h, w, cx, cy, marked, barycentric=None, face_ids=None, ss=1., bounds=None,
+            focus=None):
     if bounds is None:
         bounds = np.empty(4, np.int32)
+    if focus is None:
+        # Use the same compiled signature for warm-up, assembly and single-face views.
+        focus = np.empty(0, np.bool_)
     frame, facing = _geometry(triangles, ids, axes, origins, palette, visible, cut_axis,
-                              cut, scale, h, w, cx, cy, barycentric, ss, bounds)
+                              cut, scale, h, w, cx, cy, barycentric, ss, bounds, focus)
     args = (*frame, facing, marked, selected, face_ids, scale, max(1, round(ss)))
     _paint_strips(_paint_edges, args, bounds)
     return frame
@@ -619,6 +627,7 @@ class Viewport(W.QWidget):
         self.setCursor(Qt.OpenHandCursor)
         self.triangles = self.result = self.hit = None
         self.tri_hit = self._marked = self._face_ids = None
+        self.focused_face = self._focus_mask = self._saved_camera = None
         self._layer = self._samples = self._probe = None
         self.face_mode = False
         self.receiver_mode = False
@@ -632,6 +641,7 @@ class Viewport(W.QWidget):
         self._bounds = np.empty(4, np.int32)
         self._segments = []
         self.ray_count = 48
+        self.editing_source = False
         self.selected = 0
         self.press = self.last = None
         self._refine = C.QTimer(self)
@@ -661,6 +671,7 @@ class Viewport(W.QWidget):
         self.update()
 
     def model(self, cfg, parts, result=None):
+        self.leave_receiver()
         # A solve replaces the paths, not the user's view of the same assembly.
         keep_view = (result is not None and self.cfg is not None
                      and cfg.get('cache') == self.cfg.get('cache')
@@ -706,6 +717,38 @@ class Viewport(W.QWidget):
                 self.rays.append(paths[channels == k])
         self.materials(cfg['materials'])
 
+    def focus_receiver(self, part, fid):
+        """Frame a single CAD face without altering visibility or the solved field."""
+        mask = (self.ids == part) & (self._face_ids == fid)
+        tri = self.triangles[mask].astype(float)
+        if not len(tri):
+            return
+        if self._saved_camera is None:
+            self._saved_camera = self.azimuth, self.elevation, self.zoom, self.pan.copy(), self._fit
+        self.focused_face, self._focus_mask = (part, fid), mask
+        self._focus_center = (tri.max(axis=(0, 1)) + tri.min(axis=(0, 1))) * .5
+        normals = np.cross(tri[:, 1]-tri[:, 0], tri[:, 2]-tri[:, 0])
+        n = normals.sum(axis=0)
+        # A closed or rolled surface can have no dominant outward normal.
+        if np.linalg.norm(n) < .05 * np.linalg.norm(normals, axis=1).sum():
+            n = normals[np.argmax(np.linalg.norm(normals, axis=1))]
+        self.azimuth = math.degrees(math.atan2(n[0], n[2]))
+        self.elevation = math.degrees(math.atan2(n[1], math.hypot(n[0], n[2])))
+        axes = view_axes(self.azimuth, self.elevation)
+        projected = (tri.reshape(-1, 3) - self._focus_center) @ axes[:2].T
+        self._focus_size = np.maximum(2 * np.abs(projected).max(axis=0), 1.e-6)
+        self.zoom, self.pan = 1., np.zeros(2)
+        self._render_key = self._probe = None
+        self.update()
+
+    def leave_receiver(self):
+        if self._saved_camera is None:
+            return
+        self.azimuth, self.elevation, self.zoom, self.pan, self._fit = self._saved_camera
+        self.focused_face = self._focus_mask = self._saved_camera = None
+        self._render_key = self._probe = None
+        self.update()
+
     def materials(self, values):
         self.palette = np.array([part_color(m, j) for j, m in enumerate(values)], np.uint8)
         self.update()
@@ -725,16 +768,22 @@ class Viewport(W.QWidget):
 
     def highlight_face(self, part_index, tri_indices):
         """Mark local triangle indices for display only."""
+        self.highlight_faces([(part_index, tri_indices)])
+
+    def highlight_faces(self, selections):
+        """Replace all highlighted triangles, keeping each part's indices local."""
         if self._marked is None:
             return
-        if not 0 <= part_index < len(self._offsets)-1:
-            raise ValueError('选择的实体超出范围')
-        first, end = self._offsets[part_index:part_index+2]
-        local = np.asarray(tri_indices, dtype=np.int64).ravel()
-        if np.any(local < 0) or np.any(local >= end-first):
-            raise ValueError('选择的三角片超出范围')
-        self._marked.fill(False)
-        self._marked[first+local] = True
+        marked = np.zeros_like(self._marked)
+        for part_index, tri_indices in selections:
+            if not 0 <= part_index < len(self._offsets)-1:
+                raise ValueError('选择的实体超出范围')
+            first, end = self._offsets[part_index:part_index+2]
+            local = np.asarray(tri_indices, dtype=np.int64).ravel()
+            if np.any(local < 0) or np.any(local >= end-first):
+                raise ValueError('选择的三角片超出范围')
+            marked[first+local] = True
+        self._marked = marked
         self._render_key = None
         self.update()
 
@@ -785,6 +834,11 @@ class Viewport(W.QWidget):
         return np.array([self.width()*.5, self.height()*.516])
 
     def _camera(self, axes, plane):
+        if self.focused_face is not None:
+            w, h = self.width(), self.height()
+            scale = min(.63*w/self._focus_size[0], .75*h/self._focus_size[1]) * self.zoom
+            center = (self._focus_center-self.origin) @ axes[:2].T * [scale, -scale]
+            return scale, self._viewport_center() + self.pan - center
         # Delay the first fit until the widget has its layout size. Cache both
         # the scale and the offset of the model origin in screen coordinates.
         if self._fit is None:
@@ -890,13 +944,30 @@ class Viewport(W.QWidget):
             color.setAlpha(alpha)
             p.setPen(G.QPen(color, 1.2))
             p.drawLines(paths)
-        # Keep an edited array visible even while stale path data is hidden.
-        # Markers come from the current project and never imply traced rays.
-        lamps = list(self._lamps()) if self.ray_count or self.cfg.get('extra_sources') else []
+        p.restore()
+
+    def _lamp_markers(self, p, co, cut, project):
+        # Lamp positions follow current inputs, independently of sampled paths.
+        p.save()
+        lamps = list(self._lamps())
         for n, src in lamps:
             if co >= 0 and src[co] > cut+1.e-6:
                 continue
             q = C.QPointF(*project(src))
+            if self.editing_source and n == 1:
+                axis, _, _ = source_basis(self.cfg['axis'], self.cfg.get('tilt', 0.),
+                                          self.cfg.get('azimuth', 0.))
+                delta = project(src + axis) - project(src)
+                length = np.linalg.norm(delta)
+                if length > 1.e-6:
+                    unit = C.QPointF(*(delta / length))
+                    side = C.QPointF(-unit.y(), unit.x())
+                    end = q + unit * 25.
+                    for color, width in (('#ffffff', 4.), ('#ad5b07', 2.)):
+                        p.setPen(G.QPen(G.QColor(color), width))
+                        p.drawLine(q, end)
+                        p.drawLine(end, end - unit*6. + side*4.)
+                        p.drawLine(end, end - unit*6. - side*4.)
             glow = G.QRadialGradient(q, 13.)
             glow.setColorAt(0., G.QColor(255, 241, 175, 193))
             glow.setColorAt(1., G.QColor(255, 187, 86, 0))
@@ -922,7 +993,7 @@ class Viewport(W.QWidget):
         axes = view_axes(self.azimuth, self.elevation)
         plane = self._receiver()
         scale, middle = self._camera(axes, plane)
-        co = self.clip_axis
+        co = self.clip_axis if self.focused_face is None else -1
         cut = float(self.lo[co] + self.span[co]*self.clip_fraction)
         # Supersample small views even during motion. For larger views aim
         # for the display density, with at least one sample per logical pixel.
@@ -940,7 +1011,7 @@ class Viewport(W.QWidget):
                 self.triangles, self.ids, axes, self.origin, self.palette,
                 self.visible, int(self.selected), co, cut, float(scale*ss),
                 height, width, float(middle[0]*ss), float(middle[1]*ss),
-                self._marked, barycentric, self._face_ids, ss, self._bounds)
+                self._marked, barycentric, self._face_ids, ss, self._bounds, self._focus_mask)
             if layer:
                 uv = layer.project(axes, self.origin, scale*ss, middle*ss)
                 self._samples, self._shown = _paint_receivers(
@@ -974,10 +1045,13 @@ class Viewport(W.QWidget):
             p.setClipRect(rect, Qt.IntersectClip)
             p.drawImage(C.QRectF(self.rect()), image, C.QRectF(0., 0., w*self.ss, h*self.ss))
             p.restore()
-        if self.plane_visible:
+        if self.plane_visible and self.focused_face is None:
             self._plane(p, project(plane))
-        if not self._layer or self.ray_count:
-            self._paths(p, plane, co, cut, project)
+        if self.focused_face is None:
+            if self.ray_count:
+                self._paths(p, plane, co, cut, project)
+            if not self._layer or self.ray_count or self.editing_source:
+                self._lamp_markers(p, co, cut, project)
         self._nav_draw(p, axes)
         self._axis_and_scale(p, axes, scale)
         if self._layer:
@@ -1000,6 +1074,8 @@ class Viewport(W.QWidget):
         k = self._sample_at(self._probe)
         if not self._shown:
             subject = '当前视图无覆盖'
+        elif self.focused_face is not None:
+            subject = '零件 %d  ·  面 %d' % self.focused_face
         elif len(layer.faces) == 1 or k >= 0:
             face = layer.faces[max(k, 0) // max(1, layer.n * layer.n)]
             subject = f"零件 {face['part']}  ·  面 {face['id']}"
