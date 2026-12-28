@@ -1,0 +1,144 @@
+name: Publish RayLab 0.1.0 Beta 8
+on:
+  push:
+    branches: [release/beta-8-publish]
+permissions:
+  contents: read
+jobs:
+  windows:
+    permissions:
+      contents: read
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      NUMBA_NUM_THREADS: '3'
+      QT_QPA_PLATFORM: offscreen
+      # Package the same source bytes on both platforms.
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 3993e58bc07382f9f5c1e4809d161746952f8ec4
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Fetch pinned build inputs and runtime wheels
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python packaging/windows_inputs.py
+          python -m pip download --only-binary=:all: --require-hashes -r packaging/wheels.lock -d work/release/wheels
+          python -m pip install --no-index --find-links work/release/wheels --require-hashes -r packaging/wheels.lock
+      - name: Compile CPU, CUDA, OptiX, launcher and host reference
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:ZIG_EXE = (Resolve-Path work/compiler/ziglang/zig.exe).Path
+          python build.py all
+          python packaging/build_metal.py
+      - name: Test CPU transport, reference kernels and desktop UI
+        env:
+          RAYLAB_TEST_REQUIRE_REFERENCE: '1'
+          RAYLAB_TEST_ASSEMBLY_BACKEND: cpu
+        run: python -u -X faulthandler -m unittest discover -s tests -v
+      - name: Build installer and test installation, simulation and removal
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (!(Test-Path $nsis)) { choco install nsis -y --no-progress }
+          python packaging/stage.py work/release work/release/stage
+          $stage = (Resolve-Path work/release/stage).Path
+          $out = (New-Item -Type Directory -Path dist -Force).FullName
+          $version = (Select-String -Path packaging/setup.nsi -Pattern '^!define VERSION "(.+)"$').Matches[0].Groups[1].Value
+          $name = "RayLab-$version-windows-x64-setup.exe"
+          $file = Join-Path $out $name
+          & $nsis /V2 "/DSTAGE=$stage" "/DOUTPUT=$file" packaging/setup.nsi
+          python packaging/windows_check.py "$file"
+          $hash = (Get-FileHash -Algorithm SHA256 $file).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText("$file.sha256", "$hash  $name`n", [Text.Encoding]::ASCII)
+          Write-Output "$hash  $name"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: RayLab-windows-x64
+          path: dist/RayLab-*-windows-x64-setup.exe*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+  macos:
+    permissions:
+      contents: read
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 3993e58bc07382f9f5c1e4809d161746952f8ec4
+          persist-credentials: false
+      - name: Compile, sign locally and test the mounted image
+        env:
+          RAYLAB_TEST_VIRTUAL_METAL: '1'
+        run: |
+          test "$(uname -m)" = "arm64"
+          if [ -d /Applications/Xcode_16.4.app ]; then
+            export DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer
+          fi
+          xcodebuild -version
+          /usr/bin/python3 -B packaging/macos.py --runtime-metal
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: RayLab-macOS-arm64
+          path: dist/RayLab-*-macOS-*.dmg*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+  publish:
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Verify both installers and publish the tagged source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: White8848/RayLab-OSS
+        run: |
+          set -euo pipefail
+          win=RayLab-0.1.0-beta.8-windows-x64-setup.exe
+          mac=RayLab-0.1.0-beta.8-macOS-arm64.dmg
+          gh run download "$GITHUB_RUN_ID" -n RayLab-windows-x64 -D packages
+          gh run download "$GITHUB_RUN_ID" -n RayLab-macOS-arm64 -D packages
+          cd packages
+          test -s "$win" && test -s "$mac"
+          sha256sum -c "$win.sha256" -c "$mac.sha256"
+          cat > notes.md <<'EOF'
+          ## 中途停止仿真
+          
+          - 在装配工作台或基础算例中点击「停止仿真」或按 Esc。固定光线数模式显示已追迹条数和百分比。
+          - 关闭窗口会先停止追迹，有未保存的工程修改时仍会询问是否保存。
+          - 固定光线数和三批复核取消后保留上次结果。自动收敛只合并完整批次，参数扫描只保留已完成的记录。
+          
+          ## 版本与更新
+          
+          点击左上角版本号，或在帮助菜单中选择「检查更新」。默认会在后台检查新版本，自动下载安装包默认关闭。下载时会核对 GitHub 提供的 SHA-256。
+          
+          ## 安装
+          
+          - Windows x64 使用 EXE 安装程序。
+          - macOS 14 及以上的 Apple 芯片 Mac 使用 DMG。实验性 Metal 加速需要 M4 或更新芯片。
+          - Windows 安装包未签名，Mac 应用使用本地临时签名，未经 Apple 公证。请在安装前核对校验值。
+
+          ## SHA-256
+
+          ```
+          EOF
+          sha256sum "$win" "$mac" >> notes.md
+          echo '```' >> notes.md
+          gh release create v0.1.0-beta.8 --target 3993e58bc07382f9f5c1e4809d161746952f8ec4 --prerelease --title 'RayLab 0.1.0 Beta 8 · 中途停止仿真与版本更新' --notes-file notes.md "$win" "$win.sha256" "$mac" "$mac.sha256"
+          gh release view v0.1.0-beta.8 --json url,isDraft,isPrerelease,assets
