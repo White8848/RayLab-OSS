@@ -8,11 +8,25 @@ import threading
 
 import numpy as np
 
+from portable_trace import check_cancelled
+
 ROOT = Path(__file__).resolve().parent / 'native'
 P, A, I, U, B, F = C.c_void_p, C.c_char_p, C.c_int, C.c_uint, C.c_uint64, C.c_double
 ref = C.byref
 _lock = threading.RLock()
 _device = None
+
+
+@contextmanager
+def _trace_lock(cancelled):
+    # Another window may be tracing. Allow a queued job to stop independently.
+    while not _lock.acquire(timeout=0.05):
+        check_cancelled(cancelled)
+    try:
+        check_cancelled(cancelled)
+        yield
+    finally:
+        _lock.release()
 
 
 class Params(C.Structure):
@@ -99,7 +113,8 @@ class Device:
                 raise RuntimeError(f'OptiX {rc} ' + err.value.decode(errors='replace'))
             self.bridge = lib
 
-    def trace(self, cfg, mesh, backend):
+    def trace(self, cfg, mesh, backend, *, cancelled=None):
+        check_cancelled(cancelled)
         ptrs = []
 
         def alloc(n):
@@ -144,10 +159,11 @@ class Device:
             if optix:
                 sbt = upload(self.headers)
             # Keep individual dispatches bounded for desktop GPUs servicing a display.
-            batch = 1 << 20
+            batch = 1 << (16 if cancelled is not None else 20)
             if not optix and len(mesh):
                 batch = min(batch, max(256, 100_000_000//len(mesh)))
             for begin in range(0, rays, batch):
+                check_cancelled(cancelled)
                 p.begin, p.count = begin, min(batch, rays-begin)
                 self.cu('MemcpyHtoD_v2', dp, ref(p), B(size))
                 if optix:
@@ -158,6 +174,7 @@ class Device:
                     self.cu('LaunchKernel', self.kernel, U((p.count+127)//128), U(1), U(1),
                             U(128), U(1), U(1), U(0), P(), args, P())
                 self.cu('CtxSynchronize')
+            check_cancelled(cancelled)
             for arr, ptr in ((grid, p.grid), (totals, p.totals), (paths, p.paths)):
                 self.cu('MemcpyDtoH_v2', P(arr.ctypes.data), B(ptr), B(arr.nbytes))
         finally:
@@ -167,9 +184,9 @@ class Device:
         return grid, paths, totals.sum(axis=0), f'{label} · {self.name}'
 
 
-def run(cfg, mesh, backend):
+def run(cfg, mesh, backend, *, cancelled=None):
     global _device
-    with _lock:
+    with _trace_lock(cancelled):
         ordinal = cfg.get('gpu_device', 0)
         if _device is None or _device.ordinal!=ordinal:
             if _device is not None:
@@ -179,4 +196,4 @@ def run(cfg, mesh, backend):
             _device = Device(ordinal=ordinal)
             atexit.register(_device.close)
         with _device.active():
-            return _device.trace(cfg, mesh, backend)
+            return _device.trace(cfg, mesh, backend, cancelled=cancelled)

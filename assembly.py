@@ -10,6 +10,7 @@ import numpy as np
 
 import assembly_gpu
 from app_paths import WORK_DIR
+from portable_trace import check_cancelled, trace_callbacks
 from surface_tools import triangles_for, validate_surfaces
 from light_sources import validate_sources, emitter_list
 from camera_model import camera, projected_angle, sensor
@@ -322,13 +323,19 @@ def finalize_incident(cfg, result, mask):
                   incident_metrics=rows[0]['metrics_lx'])
 
 
-def simulate(cfg, parts=None):
+def simulate(cfg, parts=None, *, cancelled=None, progress=None):
+    """Trace active channels. progress(done, total) may run on a CPU worker."""
     t0 = time.perf_counter()
+    check_cancelled(cancelled)
     if parts is None:
         parts = get_parts(cfg)
+    check_cancelled(cancelled)
     validate(cfg, parts)
-    details={}
-    hist, sums, loss, paths, colors, device, flux, source_budget = assembly_gpu.run(cfg, parts, DIES,details=details)
+    details = {}
+    hist, sums, loss, paths, colors, device, flux, source_budget = assembly_gpu.run(
+        cfg, parts, DIES, details=details, **trace_callbacks(cancelled, progress)
+    )
+    check_cancelled(cancelled)
     n = cfg['rays']
     if not np.allclose(source_budget[:, 3:].sum(axis=1), source_budget[:, 2], rtol=1e-8, atol=1e-12):
         raise ArithmeticError('独立光源光通量不守恒')
@@ -353,6 +360,7 @@ def simulate(cfg, parts=None):
     grid = rgb.sum(axis=0)
     notes = []
     metrics, mask = project_stats(cfg, luminance, parts, notes=notes)
+    check_cancelled(cancelled)
     finalize_incident(cfg, details, mask)
     details['exit_metrics'] = roi_stats(grid, cfg['width'], cfg['roi'],
                                         face_mask=mask if cfg.get('roi_mode') == 'face' else None)[0]
@@ -412,4 +420,5 @@ def simulate(cfg, parts=None):
     ):
         if key != '_unused':
             result[key] = float(value)
+    check_cancelled(cancelled)
     return result

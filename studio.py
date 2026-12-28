@@ -3,12 +3,14 @@ import json
 import os
 from pathlib import Path
 import sys
+from threading import Event
 import traceback
 
 from PyQt5 import QtCore as C, QtGui as G, QtWidgets as W, QtSvg
 import numpy as np
 from matplotlib.figure import Figure
 from scene import DEFAULTS, validate, build_mesh
+from portable_trace import TraceCancelled
 from desktop_ui import MACOS, FONT_STACK, NUMBER_FONT, RUN_HINT, bind_key, menu_title, shortcut_hint
 from app_paths import APP_VERSION
 from update_dialog import UpdateDialog
@@ -89,6 +91,7 @@ SYMBOLS = {
     'save': 'M4 3h13l4 4v14H3V3z M7 3v6h9V3 M7 21v-8h10v8',
     'export': 'M12 3v13 M7 11l5 5 5-5 M4 16v5h16v-5',
     'run': 'M6 3v18l14-9z',
+    'stop': 'M5 5h14v14H5z',
     'light': 'M12 2v2 M12 20v2 M2 12h2 M20 12h2 M5 5l1 1 M18 18l1 1 M5 19l1-1 M18 6l1-1 M7 12a5 5 0 1 0 10 0a5 5 0 1 0 -10 0',
     'optic': 'M3 17l9-14 9 14z M1 10l11 4 11-5 M12 14v7',
     'target': 'M4 9V4h5 M15 4h5v5 M4 15v5h5 M15 20h5v-5 M12 8v8 M8 12h8',
@@ -102,7 +105,7 @@ SYMBOLS = {
 
 
 def icon(name, color='#36567b'):
-    solid = color if name == 'run' else 'none'
+    solid = color if name in ('run', 'stop') else 'none'
     svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="{SYMBOLS[name]}" stroke="{color}" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7" fill="{solid}"/></svg>'
     pm = G.QPixmap(72, 72)
     pm.fill(Qt.transparent)
@@ -204,19 +207,20 @@ class Integer(W.QSpinBox):
 
 
 class Worker(C.QThread):
-    result_ready = C.pyqtSignal(object)
-    failed = C.pyqtSignal(str, str)
-
     def __init__(self, cfg):
         super().__init__()
         self.cfg = cfg.copy()
+        self.cancelled = Event()
+        self.result = self.problem = None
 
     def run(self):
         try:
             from engine import simulate
-            self.result_ready.emit(simulate(self.cfg))
+            self.result = simulate(self.cfg, cancelled=self.cancelled.is_set)
+        except TraceCancelled:
+            self.cancelled.set()
         except Exception as e:
-            self.failed.emit(str(e), traceback.format_exc())
+            self.problem = (str(e), traceback.format_exc())
 
 
 class MainWindow(W.QMainWindow):
@@ -239,6 +243,7 @@ class MainWindow(W.QMainWindow):
         self.preview_timer.timeout.connect(self.draw_scene)
         self.fields, self.lines, self.cards, self.losses = {}, {}, {}, {}
         self.worker = self.result = self.cfg = self.map_ax = self.view_ax = self.section_ax = None
+        self.close_pending = False
         self.loading = True
         self.project_path = None
         self.saved = None
@@ -257,8 +262,11 @@ class MainWindow(W.QMainWindow):
         layout.addWidget(self.footer())
         self.assign(DEFAULTS)
         self.draw_scene()
+        self.autorun_timer = C.QTimer(self)
+        self.autorun_timer.setSingleShot(True)
+        self.autorun_timer.timeout.connect(self.start)
         if autorun:
-            C.QTimer.singleShot(100, self.start)
+            self.autorun_timer.start(100)
 
     def header(self):
         head, h = panel('head', (12, 0, 12, 0), 5, True)
@@ -314,6 +322,8 @@ class MainWindow(W.QMainWindow):
         self.inspect_action.setChecked(True)
         run_action = action(solve_menu, '运行仿真', self.start, 'F5', 'run')
         self.project_actions.append(run_action)
+        self.stop_action = action(solve_menu, '停止仿真', self.stop, 'Esc', 'stop')
+        self.stop_action.setEnabled(False)
         action(help_menu, '基础算例使用说明', self.help_dialog, 'F1')
         action(help_menu, '检查更新…', self.updates.check_now)
         action(help_menu, '关于 RayLab', self.updates.present).setMenuRole(W.QAction.AboutRole)
@@ -331,7 +341,7 @@ class MainWindow(W.QMainWindow):
 
     def help_dialog(self):
         W.QMessageBox.information(self, '基础算例使用说明', shortcut_hint(
-            f'在左侧设置光学元件、光源和接收面，再按 {RUN_HINT} 运行。内置模型随参数预览，'
+            f'在左侧设置光学元件、光源和接收面，按 {RUN_HINT} 运行，按 Esc 停止。内置模型随参数预览，'
             'STL 模型在计算时载入，坐标单位为 mm。\n\n'
             'Ctrl+1 打开三维模型，拖动旋转，右键拖动缩放，Home 复位。'
             '显示光线数量只影响预览。\n\n'
@@ -772,7 +782,9 @@ class MainWindow(W.QMainWindow):
             self.error('导出失败', str(exc))
 
     def start(self):
+        self.autorun_timer.stop()
         if self.worker is not None:
+            self.stop()
             return
         self.commit()
         try:
@@ -781,21 +793,30 @@ class MainWindow(W.QMainWindow):
             self.error('请检查仿真参数', str(exc))
             return
         self.worker = Worker(cfg)
-        self.worker.result_ready.connect(self.accept_result)
-        self.worker.failed.connect(self.sim_error)
         self.worker.finished.connect(self.finish)
         self.failed = False
         self.pending = cfg
         self.sidebar.setEnabled(False)
-        for obj in [self.run_button, self.export] + self.project_actions:
+        for obj in self.project_actions:
             obj.setEnabled(False)
-        self.run_button.setText(' 追迹中…')
+        self.stop_action.setEnabled(True)
+        self.run_button.setText(' 停止仿真   Esc')
+        self.run_button.setIcon(icon('stop', '#ffffff'))
         self.mark('仿真中  ·  图表为上次结果' if self.result else '正在计算光路…', GOLD)
         self.enable_export(False)
         self.progress.show()
         self.device.setText(ENGINES[cfg['backend']])
         self.status.setText(f"{MODES[cfg['mode']]}   /   {cfg['rays']:,} 条光线")
         self.worker.start()
+
+    def stop(self):
+        if self.worker is None:
+            return
+        self.worker.cancelled.set()
+        self.stop_action.setEnabled(False)
+        self.run_button.setEnabled(False)
+        self.run_button.setText(' 正在停止…')
+        self.mark('正在停止仿真，完成后关闭窗口…' if self.close_pending else '正在停止仿真…', GOLD)
 
     def accept_result(self, result):
         self.cfg = self.pending
@@ -908,15 +929,28 @@ class MainWindow(W.QMainWindow):
         self.error_text = (message, details)
 
     def finish(self):
-        self.worker.deleteLater()
+        job = self.worker
+        stopped = job.cancelled.is_set()
+        if not stopped:
+            if job.problem:
+                self.sim_error(*job.problem)
+            else:
+                self.accept_result(job.result)
+        job.deleteLater()
         self.worker = None
         self.sidebar.setEnabled(True)
         self.progress.hide()
+        self.stop_action.setEnabled(False)
         self.run_button.setText(f' 运行仿真   {RUN_HINT}')
+        self.run_button.setIcon(icon('run', '#ffffff'))
         for obj in [self.run_button] + self.project_actions:
             obj.setEnabled(True)
         self.changed()
-        if self.failed:
+        if stopped:
+            self.device.setText('已停止')
+            self.status.clear()
+            self.mark('已停止  ·  保留上次结果' if self.result else '已停止仿真', GOLD)
+        elif self.failed:
             self.device.setText('运行失败')
             self.status.clear()
             self.mark('仿真失败  ·  图表为上次结果' if self.result else '仿真失败', GOLD)
@@ -924,6 +958,9 @@ class MainWindow(W.QMainWindow):
             self.error('仿真失败', *self.error_text)
         elif not self.result.get('warning'):
             self.badge.setToolTip('')
+        if self.close_pending:
+            self.close_pending = False
+            self.close()
 
     def error(self, title, message, details=''):
         box = W.QMessageBox(W.QMessageBox.Warning, title, '', W.QMessageBox.Ok, self)
@@ -934,8 +971,10 @@ class MainWindow(W.QMainWindow):
         box.exec_()
 
     def closeEvent(self, event):
+        self.autorun_timer.stop()
         if self.worker is not None:
-            self.mark('请在仿真结束后关闭窗口', GOLD)
+            self.close_pending = True
+            self.stop()
             event.ignore()
         elif not self.confirm_discard():
             event.ignore()

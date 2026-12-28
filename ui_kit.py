@@ -132,6 +132,7 @@ ART = {
     'map': ('M3 3h18v18H3zM3 9h18M3 15h18M9 3v18M15 3v18', 'M3 3h18v18H3z', 'M9 9h6v6H9z'),
     'plot': ('M3 3v17h18M5 15l4-6 5 3 6-8', 'M5 15l4-6 5 3 6-8v16H5z', ''),
     'run': ('M6 3v18l14-9z', 'M6 3v18l14-9z', ''),
+    'stop': ('M5 5h14v14H5z', 'M5 5h14v14H5z', ''),
     'panel': ('M3 4h18v16H3zM10 4v16', 'M3 4h7v16H3z', ''),
     'right': ('M3 4h18v16H3zM14 4v16', 'M14 4h7v16h-7z', ''),
     'bottom': ('M3 4h18v16H3zM3 14h18', 'M3 14h18v6H3z', ''),
@@ -187,7 +188,7 @@ def icon(name, color=None):
     stroke, fill, accent = TINT.get(name, ('#235b98', '#cde6ff', '#70aef2'))
     if color:
         stroke, fill, accent = color, color + '', color
-    opacity = '1' if not color or name == 'run' else '.16'
+    opacity = '1' if not color or name in ('run', 'stop') else '.16'
     svg = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
     <path fill="{fill}" fill-opacity="{opacity}" d="{face}"/><path fill="{accent}" fill-opacity="{opacity}" d="{detail}"/>
     <path fill="none" stroke="{stroke}" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round" d="{path}"/></svg>"""

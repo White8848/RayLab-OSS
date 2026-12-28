@@ -6,16 +6,18 @@ RayLab 是一款用于照明设计的**非序列蒙特卡洛光线追迹**工具
 
 ## 下载安装包
 
-[RayLab 0.1.0 Beta 7 发布说明](https://github.com/White8848/RayLab-OSS/releases/tag/v0.1.0-beta.7) · [所有版本](https://github.com/White8848/RayLab-OSS/releases)
+[RayLab 0.1.0 Beta 8 发布说明](https://github.com/White8848/RayLab-OSS/releases/tag/v0.1.0-beta.8) · [所有版本](https://github.com/White8848/RayLab-OSS/releases)
+
+Beta 8 支持在追迹中按 **Esc** 停止，或直接关闭窗口。固定光线数模式会显示实时进度。点击左上角版本号可检查更新，自动下载安装包默认关闭。
 
 两个安装包都包含 Python、Qt、STEP 导入组件、CPU 内核与[离线材料库](#材料库与导入导出)。安装后可直接[新建工程](#新建和保存工程)，选择透光平板或 45° 反射镜试跑。
 
 | 系统 | 下载安装包 | 安装与启动 | 校验文件 |
 | --- | --- | --- | --- |
-| Windows x64 | **[下载 Windows 版（EXE）](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.7/RayLab-0.1.0-beta.7-windows-x64-setup.exe)** | 运行安装程序，从开始菜单打开 **RayLab Beta**。 | [SHA-256](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.7/RayLab-0.1.0-beta.7-windows-x64-setup.exe.sha256) |
-| macOS 14 及以上 · Apple 芯片 | **[下载 Mac 版（DMG）](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.7/RayLab-0.1.0-beta.7-macOS-arm64.dmg)** | 打开磁盘映像，将 **RayLab** 拖入「应用程序」。实验性 Metal 加速需要 M4 或更新芯片。 | [SHA-256](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.7/RayLab-0.1.0-beta.7-macOS-arm64.dmg.sha256) |
+| Windows x64 | **[下载 Windows 版（EXE）](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.8/RayLab-0.1.0-beta.8-windows-x64-setup.exe)** | 运行安装程序，从开始菜单打开 **RayLab Beta**。 | [SHA-256](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.8/RayLab-0.1.0-beta.8-windows-x64-setup.exe.sha256) |
+| macOS 14 及以上 · Apple 芯片 | **[下载 Mac 版（DMG）](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.8/RayLab-0.1.0-beta.8-macOS-arm64.dmg)** | 打开磁盘映像，将 **RayLab** 拖入「应用程序」。实验性 Metal 加速需要 M4 或更新芯片。 | [SHA-256](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.8/RayLab-0.1.0-beta.8-macOS-arm64.dmg.sha256) |
 
-Windows 安装程序未签名，Mac 应用采用本地临时签名，未经 Apple 公证。系统可能阻止首次启动。安装前请将下载文件的 SHA-256 与[发布页](https://github.com/White8848/RayLab-OSS/releases/tag/v0.1.0-beta.7)上的值核对。
+Windows 安装程序未签名，Mac 应用采用本地临时签名，未经 Apple 公证。系统可能阻止首次启动。安装前请将下载文件的 SHA-256 与[发布页](https://github.com/White8848/RayLab-OSS/releases/tag/v0.1.0-beta.8)上的值核对。
 
 ![RayLab 工作台显示 45° 镜面上的入射照度、抽样光路、主屏亮度和光通量统计](docs/workbench.png)
 
@@ -35,8 +37,8 @@ Windows 安装程序未签名，Mac 应用采用本地临时签名，未经 Appl
 
 标题中的 **\*** 表示有未保存的内容。**Ctrl+S** 首次保存时选择文件，之后按原格式更新该文件。**Ctrl+Shift+S** 另存为副本，可切换格式。Mac 将 Ctrl 换成 ⌘。
 
-- **Beta 7** 新建工程和另存为时默认使用 `.raylab`。这是一个 ZIP 文件，内含 `project.json`、已有的 NPZ 网格以及工程引用的配光、光线和 LightTools 参考文件。保存后使用包内副本，原文件的后续修改不会自动同步。换电脑只需复制这一个文件。原始 STEP 和仿真结果需另行保存。
-- **Beta 6 安装包** 只支持 JSON 工程。要与该版本共享工程，请在 Beta 7 中将 `.raylab` 另存为 `.json`，工作台会把包内引用的文件复制到 JSON 旁。旧 JSON 仍可直接打开和保存，也可另存为 `.raylab`。
+- **从 Beta 7 起**，新建工程和另存为时默认使用 `.raylab`。这是一个 ZIP 文件，内含 `project.json`、已有的 NPZ 网格以及工程引用的配光、光线和 LightTools 参考文件。保存后使用包内副本，原文件的后续修改不会自动同步。换电脑只需复制这一个文件。原始 STEP 和仿真结果需另行保存。
+- **Beta 6 安装包** 只支持 JSON 工程。要与该版本共享工程，请在新版中将 `.raylab` 另存为 `.json`，工作台会把包内引用的文件复制到 JSON 旁。旧 JSON 仍可直接打开和保存，也可另存为 `.raylab`。
 
 ## 材料库与导入导出
 
@@ -126,6 +128,7 @@ python -X utf8 boot.py
 | 设置材料与光源 | 新导入的零件默认为不透明，光源在装配外侧。给透光件指定折射率、吸收和散射参数，再核对光源的位置、方向、RGB 光强和配光。尺寸以 mm 计。 |
 | 确定测量位置 | 在「RGB 光源」设置光轴，在「接收器」设置主屏位置和评价区。右键单击 CAD 面可设为面接收器。测多个面时，点「接收器 → 连续选面」，逐个单击后点「应用所选」。 |
 | 运行与对比 | 按 **F5** 或 **⌘R**。通过「结果 → 固定本次结果并对比」保留基准，修改一项参数后重算，在「方案对比」页用同一色标看差异。 |
+| 中途停止 | 单击「停止仿真」或按 **Esc**，当前计算小段结束后停止。固定光线数和三批复核保留上次结果，自动收敛只合并已完成的批次。直接关窗会先停止仿真，工程有更改时仍会询问是否保存。 |
 | 保存与迁移 | 可直接复制 `.raylab`。JSON 工程通过路径引用网格和外部数据。迁移时请一同复制这些文件并保留相对路径，或用「文件 → 导出 AI 工程包…」生成独立目录。 |
 
 主出射屏会终止光线追迹，请把它放在所有待测照度面的外侧并留出间距。隐藏零件只改变显示。同一条光线可以多次命中不同的面，直接相加会重复计量。详见[面接收器、三维叠加和数据导出](docs/receivers.md)。

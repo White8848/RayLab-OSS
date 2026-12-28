@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from threading import Event
+from time import monotonic
 import traceback
 
 import numpy as np
@@ -43,6 +45,7 @@ from ui_kit import (
     split,
 )
 import adaptive_trace as adaptive
+from portable_trace import TraceCancelled, check_cancelled
 from app_paths import APP_VERSION, DIALOG_DIR, WORK_DIR
 from update_dialog import UpdateDialog
 from project_bundle import bundle_document, check_mesh, copy_inputs, project_files, read_bundle, write_bundle
@@ -110,10 +113,11 @@ class Job(C.QThread):
 
     stage = C.pyqtSignal(str)
     batch_done = C.pyqtSignal(object)
+    ray_progress = C.pyqtSignal(object, object)
 
     def __init__(self, task, cfg=None, path=None, seeds=None):
         super().__init__()
-        self.seeds=seeds
+        self.seeds = seeds
         self.task = task
         self.path = path
         self.cfg = deepcopy(cfg)
@@ -122,6 +126,15 @@ class Job(C.QThread):
         self.bundle_dir = None
         self.hardware = {}
         self.stopped_empty = False
+        self.stop_requested = Event()
+        self._next_update = 0.
+
+    def report_progress(self, done, total):
+        # CPU workers serialize reports. Keep the GUI queue short even on a fast device.
+        now = monotonic()
+        if now >= self._next_update or done == total:
+            self._next_update = now + .1
+            self.ray_progress.emit(done, total)
 
     def run(self):
         try:
@@ -188,6 +201,8 @@ class Job(C.QThread):
                             )
             else:
                 from compute_device import plan, options
+                cancelled = self.stop_requested.is_set
+                check_cancelled(cancelled)
                 run_cfg = self.cfg
                 if MACOS:
                     # A portable project can carry a strict backend from the CLI.
@@ -197,25 +212,28 @@ class Job(C.QThread):
                         run_cfg.pop(key, None)
                 opts = options(run_cfg)
                 queue, _ = plan(opts)
+                check_cancelled(cancelled)
                 if queue and queue[0][0]=='cpu':
                     self.stage.emit(f"正在使用 CPU 追迹，最多 {opts['threads']} 线程…")
                 elif queue and queue[0][0] == 'metal':
                     self.stage.emit('正在使用 Metal GPU 追迹…')
                 else:
                     self.stage.emit('正在追迹光线并统计接收面…')
-                if self.task == 'simulate' and (self.seeds or run_cfg.get('auto_mode') == 'adaptive'):
-                    self.result = adaptive.solve(run_cfg, cancelled=self.isInterruptionRequested,
-                                                 on_row=self.batch_done.emit,seeds=self.seeds)
-                    if self.result is None:
-                        self.stopped_empty = True
-                        return
+                if self.seeds or run_cfg.get('auto_mode') == 'adaptive':
+                    self.result = adaptive.solve(run_cfg, cancelled=cancelled,
+                                                 on_row=self.batch_done.emit, seeds=self.seeds)
                 else:
-                    self.result = simulate(run_cfg)
+                    self.result = simulate(run_cfg, cancelled=cancelled, progress=self.report_progress)
+                if self.result is None:
+                    self.stopped_empty = True
+                    return
                 self.parts = self.result['parts']
             if not self.parts or len(self.parts) != len(self.cfg['materials']):
                 raise ValueError('工程材料数量与网格实体数不一致。')
             self.stage.emit('正在准备三维视图…')
             warm_view()
+        except TraceCancelled:
+            self.stopped_empty = True
         except Exception as exc:
             if self.bundle_dir:
                 self.bundle_dir.cleanup()
@@ -236,6 +254,7 @@ class MainWindow(W.QMainWindow):
         self.setMinimumSize(1030, 630)
         self.loading = True
         self.worker = self.project = self.saved = self.cfg = self.result = self.project_path = None
+        self._close_after_stop = False
         self.basic = self.map_ax = self.error_text = None
         self._heat_key = self._profile_key = None
         self.failed = False
@@ -574,6 +593,8 @@ class MainWindow(W.QMainWindow):
         add(m, '曲面自动优化…', self.start_optimization_pick, None, 'plot', True)
         m.addSeparator()
         add(m, '运行仿真', self.start, 'F5', 'run', True)
+        self.stop_action = add(m, '停止仿真', self.stop_simulation, 'Esc', 'stop')
+        self.stop_action.setEnabled(False)
         m.addSeparator()
         self.idle_actions.append(add(m, '基础算例…', self.open_basic, None, 'chip'))
         m = menu('光学校核(&L)')
@@ -2093,6 +2114,7 @@ class MainWindow(W.QMainWindow):
             ('光学校核', 'Ctrl+Shift+I 设置介质与界面，Ctrl+Shift+F5 合并三批，Ctrl+Shift+L 对标照度。'),
             ('⌘Z / ⇧⌘Z' if MACOS else 'Ctrl + Z / Y', '撤销或重做参数修改'),
             ('⌘R / F5' if MACOS else 'F5', '运行仿真。上次结果在重算前保留，参数不一致时禁止导出。'),
+            ('Esc', '仿真中停止追迹。自动收敛只合并已完成的批次，固定光线数和复核保留上次结果。'),
             ('F6 / F7 / F8', '切换工程树、属性编辑器、输出面板'),
             ('F11', '切换专注视图'),
             ('Ctrl + Shift + 0', '恢复默认布局'),
@@ -2947,6 +2969,8 @@ class MainWindow(W.QMainWindow):
         )
 
     def stage(self, msg):
+        if self.worker and self.worker.stop_requested.is_set():
+            return
         self.device.setText(msg)
         self.append_log(msg)
 
@@ -3089,13 +3113,19 @@ class MainWindow(W.QMainWindow):
             self.worker.draft = deepcopy(self.project)
         self.worker.stage.connect(self.stage)
         self.worker.batch_done.connect(self.batch_progress)
+        self.worker.ray_progress.connect(self.ray_progress)
         self.worker.finished.connect(self.finish)
         self.busy(True)
-        if task == 'simulate' and (seeds or (cfg or {}).get('auto_mode') == 'adaptive'):
-            self.run_button.setText(' 取消复核' if seeds else ' 本批后停止')
-            self.run_button.setToolTip('本批后取消，保留上次结果' if seeds else '完成当前批次后停止，保留已合并的结果')
+        if task == 'simulate':
+            auto = (cfg or {}).get('auto_mode') == 'adaptive' and not seeds
+            self.exit_face_key.setEnabled(False)
+            self.stop_action.setEnabled(True)
+            self.run_button.setIcon(icon('stop', 'white'))
+            self.run_button.setText(' 取消复核   Esc' if seeds else ' 停止仿真   Esc')
+            self.run_button.setToolTip('停止追迹，只合并已完成的批次' if auto else '停止追迹，保留上次结果')
             self.run_button.setEnabled(True)
-            self.progress.setRange(0, len(seeds) if seeds else cfg.get('auto_max', adaptive.DEFAULTS['auto_max']))
+            maximum = cfg.get('auto_max', adaptive.DEFAULTS['auto_max']) if auto else 1000
+            self.progress.setRange(0, len(seeds) if seeds else maximum)
             self.progress.setValue(0)
         else:
             self.progress.setRange(0, 0)
@@ -3115,8 +3145,15 @@ class MainWindow(W.QMainWindow):
         self.mark('处理中  ·  图为上次结果' if self.result else '正在准备…', GOLD)
         self.worker.start()
 
+    def ray_progress(self, done, total):
+        if not self.worker or self.worker.stop_requested.is_set():
+            return
+        # A multi-lamp project can exceed the signed integer range of a Qt progress bar.
+        self.progress.setValue(done * self.progress.maximum() // total)
+        self.status.setText(f'已追迹 {done:,} / {total:,} 条光线   ·   {done / total:.1%}')
+
     def batch_progress(self, r):
-        if not self.worker:
+        if not self.worker or self.worker.stop_requested.is_set():
             return
         self.progress.setValue(r['batch'])
         if self.worker.seeds:
@@ -3134,12 +3171,21 @@ class MainWindow(W.QMainWindow):
         self.status.setText(f"累计 {r['cumulative_total_rays']:,} 条光线")
         self.append_log(f"第 {r['batch']} 批  ·  种子 {r['seed']}  ·  {info}  ·  {r['mean']:.2f} cd/m²")
 
+    def stop_simulation(self):
+        job = self.worker
+        if job is None or job.task != 'simulate' or job.stop_requested.is_set():
+            return
+        job.stop_requested.set()
+        self.stop_action.setEnabled(False)
+        self.run_button.setText(' 正在停止…')
+        self.run_button.setEnabled(False)
+        self.device.setText('正在停止追迹…')
+        self.mark('正在停止…', GOLD)
+        self.append_log('已请求停止仿真')
+
     def start(self):
         if self.worker is not None:
-            if self.worker.task == 'simulate' and (self.worker.seeds or (self.worker.cfg or {}).get('auto_mode') == 'adaptive'):
-                self.worker.requestInterruption()
-                self.run_button.setText(' 正在停止…')
-                self.run_button.setEnabled(False)
+            self.stop_simulation()
             return
         if not self.parts or not self.finish_batch_pick():
             return
@@ -3151,10 +3197,17 @@ class MainWindow(W.QMainWindow):
     def finish(self):
         job = self.worker
         self.worker = None
+        # Stop can arrive after the final device check but before Qt delivers finished.
+        # Only an adaptive run can publish completed batches after a stop.
+        stopped = job.stopped_empty or (job.stop_requested.is_set() and
+                                        not (job.result or {}).get('convergence') and not job.problem)
         try:
-            if job.stopped_empty:
-                self.device.setText('已停止，未完成任何批次')
-                self.status.clear()
+            if stopped:
+                message = '已取消复核' if job.seeds else '仿真已停止'
+                self.device.setText(message)
+                self.device.setToolTip('')
+                self.status.setText('已保留上次结果' if self.result else '未生成仿真结果')
+                self.append_log(f'{message}  ·  {self.status.text()}')
             elif not job.problem:
                 self.assign(job)
                 if hasattr(job, 'recipe_path'):
@@ -3163,10 +3216,15 @@ class MainWindow(W.QMainWindow):
             job.problem = (str(exc), traceback.format_exc())
         finally:
             self.progress.hide()
+            self.stop_action.setEnabled(False)
+            self.exit_face_key.setEnabled(self.view.focused_face is not None)
             self.busy(False)
+            self.run_button.setIcon(icon('run', 'white'))
             self.run_button.setText(f' 运行仿真   {RUN_HINT}')
             self.run_button.setToolTip(f'运行当前工程   {RUN_HINT}' if self.parts else '请先导入模型或新建带模型的工程')
             self.refresh()
+            if stopped:
+                self.mark('已停止  ·  保留上次结果' if self.result else '仿真已停止', GOLD)
             job.deleteLater()
         if job.problem:
             self.failed = True
@@ -3176,6 +3234,9 @@ class MainWindow(W.QMainWindow):
             self.mark('操作失败  ·  当前工程已保留' if self.project else '操作失败', GOLD)
             self.append_log('操作失败    ' + job.problem[0])
             self.error('无法完成操作', *job.problem)
+        if self._close_after_stop:
+            self._close_after_stop = False
+            self.close()
 
     def error(self, title_text, message, details=''):
         project_prompt(self, title_text, message, details=details)
@@ -3552,8 +3613,14 @@ class MainWindow(W.QMainWindow):
 
     def closeEvent(self, event):
         if self.worker is not None:
-            self.mark('请在计算完成后关闭', GOLD)
             event.ignore()
+            if self.worker.task == 'simulate':
+                # Finish on the GUI thread before prompting or releasing the bundle's mesh.
+                self._close_after_stop = True
+                self.stop_simulation()
+                self.mark('正在停止，随后关闭…', GOLD)
+            else:
+                self.mark('请在工程载入完成后关闭', GOLD)
         elif self.confirm():
             self.store_layout()
             if self.bundle_dir:

@@ -15,7 +15,7 @@ SetCompressor /FINAL zlib
 !endif
 
 !define APP_NAME "RayLab Beta"
-!define VERSION "0.1.0-beta.7"
+!define VERSION "0.1.0-beta.8"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\RayLabBeta"
 !define TEST_MARKER ".raylab-testmode"
 

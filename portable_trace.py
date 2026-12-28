@@ -5,11 +5,29 @@ import ctypes as C
 from functools import lru_cache
 from pathlib import Path
 import sys
+from threading import Lock
 
 import numpy as np
 
 _cache = None
 _MAX_WIDE_BYTES = 512 << 20
+_CHUNK_RAYS = 2048
+
+
+class TraceCancelled(Exception):
+    """A user stop is not a backend failure and must never trigger a retry."""
+
+
+def check_cancelled(cancelled):
+    if cancelled is not None and cancelled():
+        raise TraceCancelled()
+
+
+def trace_callbacks(cancelled, progress):
+    """Keep the original calling convention for non-interactive traces."""
+    if cancelled is None and progress is None:
+        return {}
+    return dict(cancelled=cancelled, progress=progress)
 
 
 @lru_cache(maxsize=1)
@@ -103,13 +121,19 @@ def workers(rays, pixels, parts, threads, incident_count=0, watches=0):
     return max(1, min(threads, (rays + 511) // 512, (512 << 20) // amount))
 
 
-def trace(p, rays, count, image, sums, loss):
+def trace(p, rays, count, image, sums, loss, *, cancelled=None, progress=None):
+    check_cancelled(cancelled)
     kernel = library().rl_trace_wide_v4
+    chunk = _CHUNK_RAYS if cancelled is not None or progress is not None else rays
+    completed = 0
+    progress_lock = Lock()
 
     def block(i):
+        nonlocal completed
+        check_cancelled(cancelled)
         q = type(p).from_buffer_copy(p)
         q.begin = rays * i // count
-        n = rays * (i + 1) // count - q.begin
+        end = rays * (i + 1) // count
         # C.CDLL releases the GIL. Each path is indexed by a unique global ray.
         a, b, c = (
             (image, sums, loss)
@@ -117,8 +141,19 @@ def trace(p, rays, count, image, sums, loss):
             else (np.zeros_like(image), np.zeros_like(sums), np.zeros_like(loss))
         )
         q.grid, q.totals, q.losses = a.ctypes.data, b.ctypes.data, c.ctypes.data
-        if kernel(C.byref(q), n):
-            raise RuntimeError('CPU 追迹失败')
+        # Keep the same private tallies and global ray order across chunks.
+        while q.begin < end:
+            check_cancelled(cancelled)
+            n = min(chunk, end - q.begin)
+            if kernel(C.byref(q), n):
+                raise RuntimeError('CPU 追迹失败')
+            q.begin += n
+            if progress is not None:
+                with progress_lock:
+                    check_cancelled(cancelled)
+                    completed += n
+                    progress(completed)
+        check_cancelled(cancelled)
         return a, b, c
 
     if count == 1:
@@ -128,6 +163,7 @@ def trace(p, rays, count, image, sums, loss):
         chunks = pool.map(block, range(count))
         next(chunks)
         for a, b, c in chunks:
+            check_cancelled(cancelled)
             image += a
             sums += b
             loss += c

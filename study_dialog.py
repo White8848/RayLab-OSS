@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from pathlib import Path
+from threading import Event
 import traceback
 
 import numpy as np
@@ -129,6 +130,7 @@ class _Worker(C.QThread):
         self.project = deepcopy(project)
         self.settings = settings
         self.result = self.error = None
+        self.stop_requested = Event()
 
     def run(self):
         try:
@@ -136,7 +138,7 @@ class _Worker(C.QThread):
                 self.project,
                 **self.settings,
                 on_row=self.row_ready.emit,
-                cancelled=self.isInterruptionRequested,
+                cancelled=self.stop_requested.is_set,
             )
         except Exception as exc:
             self.error = (str(exc), traceback.format_exc())
@@ -399,7 +401,7 @@ class _Page(W.QWidget):
         self.set_columns(list(settings.get('axes', {})))
         self.chart_stack.setCurrentIndex(0)
         self.summary.setText('正在计算首个方案…' if self.scan else '正在计算首批光线…')
-        self.detail.setText('停止请求将在当前求解结束后生效。')
+        self.detail.setText('可随时停止，保留已完成的记录。')
         self.dialog.launch(self, run_scan if self.scan else run_convergence, settings)
 
     def append(self, record):
@@ -447,7 +449,7 @@ class _Page(W.QWidget):
         self.table.selectRow(row_id)
         self.table.scrollToBottom()
         self.dialog.progress.setValue(row_id + 1)
-        if not self.dialog.worker.isInterruptionRequested():
+        if not self.dialog.worker.stop_requested.is_set():
             self.dialog.status.setText(f'已完成 {row_id+1} / {self.count}')
         if not self.chart_timer.isActive():
             self.chart_timer.start(220)
@@ -624,6 +626,7 @@ class StudyDialog(W.QDialog):
         super().__init__(parent)
         self.project = deepcopy(project)
         self.selected_project = self.worker = self.active = None
+        self._close_after_stop = False
         self.setWindowTitle('参数分析与自动优化')
         self.setWindowIcon(icon('plot'))
         self.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
@@ -650,7 +653,7 @@ class StudyDialog(W.QDialog):
         self.progress.setFixedSize(166, 7)
         self.progress.setTextVisible(False)
         line.addWidget(self.progress)
-        self.stop_button = _button('停止后续计算', self.stop, None, 'sub')
+        self.stop_button = _button('停止计算', self.stop, None, 'sub')
         self.stop_button.setEnabled(False)
         line.addWidget(self.stop_button)
         self.dismiss = _button('关闭', self.reject, None, 'sub')
@@ -686,7 +689,6 @@ class StudyDialog(W.QDialog):
         page.editor.setEnabled(False)
         page.refresh_actions()
         self.tabs.setTabEnabled(1 - self.tabs.currentIndex(), False)
-        self.dismiss.setEnabled(False)
         self.stop_button.setEnabled(True)
         page.total = page.count
         self.progress.setRange(0, page.total)
@@ -698,8 +700,8 @@ class StudyDialog(W.QDialog):
 
     def stop(self):
         if self.worker is not None:
-            self.worker.requestInterruption()
-            self.status.setText('停止请求已发送，等待本次求解结束…')
+            self.worker.stop_requested.set()
+            self.status.setText('正在停止追迹…')
             self.stop_button.setEnabled(False)
 
     def finish(self):
@@ -708,7 +710,6 @@ class StudyDialog(W.QDialog):
         w.deleteLater()
         page.editor.setEnabled(True)
         self.stop_button.setEnabled(False)
-        self.dismiss.setEnabled(True)
         self.tabs.setTabEnabled(1 - self.tabs.currentIndex(), True)
         page.study = w.result
         page.chart_timer.stop()
@@ -728,16 +729,20 @@ class StudyDialog(W.QDialog):
             elif page.study['status'] == 'limit':
                 page.table.item(len(page.rows) - 1, 6).setText('未收敛')
         page.refresh_actions()
+        if self._close_after_stop:
+            self._close_after_stop = False
+            self.reject()
 
     def reject(self):
         if self.worker is not None:
+            self._close_after_stop = True
             self.stop()
             return
         super().reject()
 
     def closeEvent(self, event):
         if self.worker is not None:
-            self.stop()
+            self.reject()
             event.ignore()
         else:
             super().closeEvent(event)

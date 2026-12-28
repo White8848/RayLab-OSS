@@ -6,6 +6,7 @@ import math
 import numpy as np
 
 from engineering_study import run_convergence, LIMITATION
+from portable_trace import TraceCancelled
 from transport_config import incident_faces
 
 DEFAULTS = dict(
@@ -134,17 +135,20 @@ def solve(project, *, cancelled=None, on_row=None, simulate=None, parts=None, se
                 or len(set(seeds)) != len(seeds)):
             raise ValueError('复核需要 2 至 1000 个互异的 32 位无符号整数种子')
     fixed = project.get('auto_mode', 'fixed') == 'fixed' and seeds is None
+    if cancelled and cancelled():
+        return None
     if simulate is None:
-        if fixed and parts is None:
-            return single(project)
-        if parts is None:
+        if not fixed and parts is None:
             parts = get_parts(project)
 
         def simulate(cfg):
-            return single(cfg, parts)
+            return single(cfg, parts, cancelled=cancelled)
 
     if fixed:
-        return simulate(project)
+        try:
+            return simulate(project)
+        except TraceCancelled:
+            return None
     options = settings(project)
     accumulator = None
     fields = None
@@ -202,7 +206,10 @@ def solve(project, *, cancelled=None, on_row=None, simulate=None, parts=None, se
             if cancelled and cancelled():
                 return None
             rays = options['batch_rays'] if project.get('auto_mode') == 'adaptive' else project['rays']
-            result = collect(dict(project, seed=seed, rays=rays, auto_mode='fixed'))
+            try:
+                result = collect(dict(project, seed=seed, rays=rays, auto_mode='fixed'))
+            except TraceCancelled:
+                return None
             if count == 1:
                 pooled = result['luminance'].copy()
             else:

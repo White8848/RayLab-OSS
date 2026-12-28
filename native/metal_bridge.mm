@@ -12,6 +12,8 @@ constexpr uint32_t buffersCount = 16;
 constexpr uint32_t firstOutput = 12;
 // Bound each submission, but avoid eight CPU/GPU round trips per million rays.
 constexpr uint32_t batchSize = 1u << 20;
+constexpr uint32_t interactiveBatchSize = 1u << 16;
+using Checkpoint = int (*)(uint32_t);
 constexpr uint64_t reusableBytes = 1u << 20;  // At most 16 MiB across all slots.
 
 struct Pipeline {
@@ -64,7 +66,8 @@ NSString *prepare(const char *metallib) {
     return nil;
 }
 
-NSString *trace(void **buffers, const uint64_t *sizes, uint32_t count, uint32_t rays) {
+NSString *trace(void **buffers, const uint64_t *sizes, uint32_t count, uint32_t rays,
+                Checkpoint checkpoint, bool &cancelled) {
     if (count != buffersCount || !buffers || !sizes || sizes[0] != 216 || !rays)
         return @"Invalid Metal dispatch arguments";
     id<MTLBuffer> data[buffersCount] = {};
@@ -85,9 +88,17 @@ NSString *trace(void **buffers, const uint64_t *sizes, uint32_t count, uint32_t 
     }
 
     const NSUInteger width = std::min<NSUInteger>(cached.state.maxTotalThreadsPerThreadgroup, 128);
-    for (uint32_t start = 0; start < rays;) {
+    const uint32_t limit = checkpoint ? interactiveBatchSize : batchSize;
+    for (uint32_t start = 0;;) {
+        // Report only completed commands. A stop at the final checkpoint also
+        // discards the device buffers, leaving every caller-owned array intact.
+        if (checkpoint && checkpoint(start)) {
+            cancelled = true;
+            return @"Metal trace cancelled";
+        }
+        if (start == rays) break;
         @autoreleasepool {
-            const uint32_t batch = std::min(batchSize, rays - start);
+            const uint32_t batch = std::min(limit, rays - start);
             id<MTLCommandBuffer> commands = [cached.queue commandBuffer];
             id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
             if (!encoder) return @"Cannot create Metal command encoder";
@@ -134,7 +145,17 @@ extern "C" int rl_metal_probe(const char *metallib, char *msg, uint32_t len) {
     return execute(metallib, msg, len, []() -> NSString * { return nil; });
 }
 
+extern "C" int rl_metal_trace_v4(const char *metallib, void **buffers, const uint64_t *sizes,
+                                uint32_t count, uint32_t rays, Checkpoint checkpoint,
+                                char *msg, uint32_t len) {
+    bool cancelled = false;
+    int status = execute(metallib, msg, len, [&] {
+        return trace(buffers, sizes, count, rays, checkpoint, cancelled);
+    });
+    return cancelled ? 2 : status;
+}
+
 extern "C" int rl_metal_trace_v3(const char *metallib, void **buffers, const uint64_t *sizes,
-                              uint32_t count, uint32_t rays, char *msg, uint32_t len) {
-    return execute(metallib, msg, len, [=] { return trace(buffers, sizes, count, rays); });
+                                uint32_t count, uint32_t rays, char *msg, uint32_t len) {
+    return rl_metal_trace_v4(metallib, buffers, sizes, count, rays, nullptr, msg, len);
 }

@@ -15,6 +15,7 @@ import math
 from pathlib import Path
 
 import numpy as np
+from portable_trace import TraceCancelled
 
 LIMITATION = '统计误差仅描述蒙特卡洛抽样波动，不含材料、几何、网格、截断或模型系统误差。'
 MATERIALS = {
@@ -136,11 +137,11 @@ def _positive(value, name, upper):
     return int(value)
 
 
-def _solver(fn):
+def _solver(fn, cancelled):
     if fn is None:
         from assembly import simulate
 
-        return simulate
+        return lambda cfg: simulate(cfg, cancelled=cancelled)
     return fn
 
 
@@ -215,7 +216,7 @@ def run_scan(
         max_center_error=float(max_center_error),
         criterion='在满足平均亮度下限、中心与外圈偏差限值且有有效信号的已算网格点中最大化 U，相同 U 时优先亮度高者。',
     )
-    solve = _solver(simulate)
+    solve = _solver(simulate, cancelled)
     best = None
     for index, coordinates in enumerate(product(*values.values())):
         if cancelled and cancelled():
@@ -223,7 +224,11 @@ def run_scan(
             break
         params = dict(zip(values, coordinates))
         cfg = _candidate(study, params)
-        result = solve(cfg)
+        try:
+            result = solve(cfg)
+        except TraceCancelled:
+            study['status'] = 'cancelled'
+            break
         metrics = result['metrics']
         mean, u = float(metrics['mean']), float(metrics['uniformity'])
         if not (math.isfinite(mean) and math.isfinite(u)):
@@ -406,7 +411,7 @@ def run_convergence(
         criterion=('连续两批的 U 和亮度约 95% 半宽均达标，分半漂移与两半差值的一半不超过 U 目标，至少两块且 P10 为正。'
                    if interval else '达到最少批次且连续两次 U 标准误、平均亮度相对标准误均不超过容差，至少两块且 P10 为正。'),
     )
-    solve = _solver(simulate)
+    solve = _solver(simulate, cancelled)
     total, mask = None, None
     groups, means = [], []
     streak = total_rays = 0
@@ -417,7 +422,12 @@ def run_convergence(
             break
         cfg = deepcopy(project)
         cfg.update(rays=rays, seed=seed)
-        result = solve(cfg)
+        try:
+            result = solve(cfg)
+        except TraceCancelled:
+            # Retain the previous complete pool; never normalize a partial batch.
+            study['status'] = 'cancelled'
+            break
         identity = (result.get('compute_backend',result['backend']), result.get('gpu_device'))
         if original_backend is None:
             original_backend = identity

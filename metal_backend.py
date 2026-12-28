@@ -14,6 +14,7 @@ _LIBRARY = bytes(_NATIVE / ('raylab.metallib' if (_NATIVE / 'raylab.metallib').i
                             else 'raylab.metal'))
 _INPUTS = 'gas vertices part_ids mats skin_ids skins curves angular rays tags contacts'.split()
 _DUMMY = np.zeros(16, np.uint32)
+_CHECKPOINT = C.CFUNCTYPE(C.c_int, C.c_uint32)
 
 
 def supported_chip(brand):
@@ -26,9 +27,13 @@ def _bridge():
     lib = C.CDLL(str(_NATIVE / 'librl_metal.dylib'))
     lib.rl_metal_probe.argtypes = [C.c_char_p, C.c_char_p, C.c_uint32]
     lib.rl_metal_probe.restype = C.c_int
-    lib.rl_metal_trace_v3.argtypes = [C.c_char_p, C.POINTER(C.c_void_p), C.POINTER(C.c_uint64),
-                                      C.c_uint32, C.c_uint32, C.c_char_p, C.c_uint32]
+    inputs = [C.c_char_p, C.POINTER(C.c_void_p), C.POINTER(C.c_uint64), C.c_uint32, C.c_uint32]
+    message = [C.c_char_p, C.c_uint32]
+    lib.rl_metal_trace_v3.argtypes = inputs + message
     lib.rl_metal_trace_v3.restype = C.c_int
+    if hasattr(lib, 'rl_metal_trace_v4'):
+        lib.rl_metal_trace_v4.argtypes = inputs + [_CHECKPOINT] + message
+        lib.rl_metal_trace_v4.restype = C.c_int
     return lib
 
 
@@ -76,16 +81,44 @@ def _header(p):
     return h
 
 
-def _dispatch(arrays, rays):
+def _dispatch(arrays, rays, *, cancelled=None, progress=None):
     n = len(arrays)
     pointers = (C.c_void_p * n)(*(a.ctypes.data for a in arrays))
     sizes = (C.c_uint64 * n)(*(a.nbytes for a in arrays))
     msg = C.create_string_buffer(1024)
-    if _bridge().rl_metal_trace_v3(_LIBRARY, pointers, sizes, n, rays, msg, len(msg)):
+    lib = _bridge()
+    if cancelled is None and progress is None:
+        code = lib.rl_metal_trace_v3(_LIBRARY, pointers, sizes, n, rays, msg, len(msg))
+    else:
+        from portable_trace import TraceCancelled
+
+        if not hasattr(lib, 'rl_metal_trace_v4'):
+            # This is an incompatible installation, not a failed GPU dispatch.
+            raise ValueError('当前 Metal 计算库不支持中途停止，请更新 RayLab 或重新编译 Metal 计算库。')
+        failure = None
+
+        @_CHECKPOINT
+        def checkpoint(done):
+            nonlocal failure
+            try:
+                if done and progress is not None:
+                    progress(done)
+                return int(cancelled is not None and bool(cancelled()))
+            except BaseException as exc:
+                # ctypes cannot propagate Python exceptions through a C callback.
+                failure = exc
+                return 1
+
+        code = lib.rl_metal_trace_v4(_LIBRARY, pointers, sizes, n, rays, checkpoint, msg, len(msg))
+        if failure is not None:
+            raise failure
+        if code == 2:
+            raise TraceCancelled()
+    if code:
         raise RuntimeError(msg.value.decode('utf8', errors='replace') or 'Metal 追迹失败')
 
 
-def trace(p, rays, handles):
+def trace(p, rays, handles, *, cancelled=None, progress=None):
     """Bind complete buffers. Never reinterpret a host address on the GPU."""
     buffers = [_header(p)]
     for field in _INPUTS:
@@ -102,7 +135,11 @@ def trace(p, rays, handles):
     # Output storage is zeroed float64, the same width as a two-word counter.
     # The optional path buffer can be empty past the preview budget.
     try:
-        _dispatch(buffers + [a if a.size else _DUMMY.copy() for a in outputs], rays)
+        arrays = buffers + [a if a.size else _DUMMY.copy() for a in outputs]
+        if cancelled is None and progress is None:
+            _dispatch(arrays, rays)
+        else:
+            _dispatch(arrays, rays, cancelled=cancelled, progress=progress)
     except MemoryError as exc:
         raise RuntimeError('Metal 缓冲区内存不足') from exc
     for dest in outputs[:3]:

@@ -8,6 +8,8 @@ import math
 import numpy as np
 from numba import njit, prange
 
+from portable_trace import check_cancelled
+
 
 @njit(inline="always")
 def _draw(state):
@@ -42,16 +44,17 @@ def _closest(triangles, x, y, z, dx, dy, dz):
     return index, nearest
 
 
-@njit(cache=True, parallel=True)
+@njit(cache=True, parallel=True, nogil=True)
 def _trace(triangles, rays, seed, radius, sin2max, height, width, limit,
-           glass, reflectivity, ior, absorption, grids, paths, totals):
+           glass, reflectivity, ior, absorption, grids, paths, totals, offset, chunk):
     blocks, pixels = grids.shape[:2]
     half = width * 0.5
     clip = 2.0 * max(width, height)
     for block in prange(blocks):
-        start = np.int64(block) * rays // blocks
-        stop = (np.int64(block) + 1) * rays // blocks
-        captured, escaped, absorbed, truncated = 0.0, 0.0, 0.0, 0.0
+        start = np.int64(block) * rays // blocks + offset
+        stop = min(start + chunk, (np.int64(block) + 1) * rays // blocks)
+        captured, escaped = totals[block, 0], totals[block, 1]
+        absorbed, truncated = totals[block, 2], totals[block, 3]
         for i in range(start, stop):
             state = (i ^ seed) & 0xFFFFFFFF
             state, v = _draw(state)
@@ -136,8 +139,9 @@ def _trace(triangles, rays, seed, radius, sin2max, height, width, limit,
         totals[block, 2], totals[block, 3] = absorbed, truncated
 
 
-def run(cfg, mesh):
+def run(cfg, mesh, *, cancelled=None):
     """Return (y,x) weights, sample paths and captured/escaped/absorbed/truncated."""
+    check_cancelled(cancelled)
     rays = int(cfg['rays'])
     pixels = int(cfg['pixels'])
     limit = int(cfg['max_bounces'])
@@ -161,10 +165,19 @@ def run(cfg, mesh):
     totals = np.zeros((blocks, 4), np.float64)
     paths = np.full((min(128, rays), limit + 2, 3), np.nan, np.float32)
     seed = (int(cfg['seed']) * 0x9E3779B9) & 0xFFFFFFFF
-    _trace(triangles, rays, seed, float(cfg['source_radius']),
-           math.sin(math.radians(cfg['angle'])) ** 2, float(cfg['height']),
-           float(cfg['width']), limit, cfg['mode'] == 'glass', float(cfg['reflectivity']),
-           float(cfg['ior']), float(cfg['absorption']), grids, paths, totals)
+    # Advance every block through its original interval, retaining its private
+    # counters and addition order. Return to Python regularly for interactive runs.
+    longest = (rays + blocks - 1) // blocks
+    chunk = longest
+    if cancelled is not None:
+        chunk = max(1, min(65_536, 4_194_304 // max(1, len(mesh))) // blocks)
+    for offset in range(0, longest, chunk):
+        check_cancelled(cancelled)
+        _trace(triangles, rays, seed, float(cfg['source_radius']),
+               math.sin(math.radians(cfg['angle'])) ** 2, float(cfg['height']),
+               float(cfg['width']), limit, cfg['mode'] == 'glass', float(cfg['reflectivity']),
+               float(cfg['ior']), float(cfg['absorption']), grids, paths, totals, offset, chunk)
+    check_cancelled(cancelled)
     for j in range(1, blocks):
         grids[0] += grids[j]
     counts = grids[0] if blocks == 1 else grids[0].copy()

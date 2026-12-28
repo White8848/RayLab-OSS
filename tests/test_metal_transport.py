@@ -6,6 +6,7 @@ import os
 import sys
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -245,6 +246,55 @@ class ChipTests(unittest.TestCase):
             self.assertFalse(supported_chip(name))
 
 
+class MetalCheckpointTests(unittest.TestCase):
+    """Exercise the ctypes callback even on hosts without a Metal device."""
+
+    @staticmethod
+    def dispatch(path, pointers, sizes, count, rays, checkpoint, msg, length):
+        for done in (0, 65536, rays):
+            if checkpoint(done):
+                return 2
+        return 0
+
+    def setUp(self):
+        import metal_backend
+
+        self.lib = SimpleNamespace(rl_metal_trace_v4=self.dispatch)
+        self.enterContext(patch.object(metal_backend, '_bridge', return_value=self.lib))
+        self.metal = metal_backend
+
+    def test_cancel_before_readback(self):
+        from assembly_gpu import SceneParams
+        from portable_trace import TraceCancelled
+
+        p = SceneParams(grid=1, totals=2, losses=3, paths=4)
+        handles = [np.full(4, 1., dtype=np.float64) for _ in range(4)]
+        done = []
+        with self.assertRaises(TraceCancelled):
+            self.metal.trace(p, 65539, handles, cancelled=lambda: bool(done), progress=done.append)
+        self.assertEqual(done, [65536])
+        for buffer in handles:
+            np.testing.assert_array_equal(buffer, 1.)
+
+    def test_progress_and_callback_failure(self):
+        done = []
+        self.metal._dispatch([], 65539, progress=done.append)
+        self.assertEqual(done, [65536, 65539])
+
+        def fail(completed):
+            raise ValueError('progress failed')
+
+        with self.assertRaisesRegex(ValueError, 'progress failed'):
+            self.metal._dispatch([], 65539, progress=fail)
+
+    def test_old_bridge_keeps_noninteractive_dispatch_only(self):
+        del self.lib.rl_metal_trace_v4
+        self.lib.rl_metal_trace_v3 = lambda *args: 0
+        self.metal._dispatch([], 65539)
+        with self.assertRaisesRegex(ValueError, '更新 RayLab'):
+            self.metal._dispatch([], 65539, cancelled=lambda: False)
+
+
 class MetalDeviceTests(_TransportCases, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -265,6 +315,29 @@ class MetalDeviceTests(_TransportCases, unittest.TestCase):
                 cls.enterClassContext(patch.object(metal_backend, 'probe', return_value=(name, '')))
         if not name:
             raise unittest.SkipTest(reason)
+
+    def test_interrupted_dispatch_then_replay(self):
+        from portable_trace import TraceCancelled
+
+        parts = [_box('unused', (-1, -1, 1), (1, 1, 2))]
+        cfg = default_project()
+        cfg.update(materials=[material('unused', 'ignore')], backend='metal', strict_backend=True,
+                   rays=131_099, pixels=31, mcd=[100, 0, 0])
+        reference = simulate(cfg, parts)
+        completed = []
+
+        def progress(done, total):
+            self.assertEqual(total, cfg['rays'])
+            completed.append(done)
+
+        with self.assertRaises(TraceCancelled):
+            simulate(cfg, parts, cancelled=lambda: bool(completed), progress=progress)
+        self.assertEqual(completed, [65536])
+        completed.clear()
+        replay = simulate(cfg, parts, progress=progress)
+        self.assertEqual(completed, [65536, 131072, cfg['rays']])
+        for key in ('grid', 'channel_budget', 'paths'):
+            np.testing.assert_array_equal(replay[key], reference[key], err_msg=key)
 
     def test_mirror_benchmark(self):
         import metal_backend

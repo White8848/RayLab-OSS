@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 
 
-APP_VERSION = '0.1.0-beta.7'
+APP_VERSION = '0.1.0-beta.8'
 APP_DIR = Path(__file__).resolve().parent
 
 

@@ -4,11 +4,12 @@ import atexit
 import ctypes as C
 import math
 import numpy as np
-from gpu_backend import Device, P, B, F, U, ref, _lock
+from gpu_backend import Device, P, B, F, U, ref, _lock, _trace_lock
 
 from light_sources import prepare_sources
 import compute_device
 import portable_trace
+from portable_trace import check_cancelled, trace_callbacks
 from camera_model import camera
 from surface_tools import pack_surfaces
 from transport_config import incident_faces, pack_transport
@@ -116,36 +117,41 @@ def _device(ordinal):
     return _gpu
 
 
-def run(cfg, parts, dies, prepared=None, details=None):
+def run(cfg, parts, dies, prepared=None, details=None, *, cancelled=None, progress=None):
+    check_cancelled(cancelled)
     sources = prepared if prepared is not None else prepare_sources(cfg, dies)
     settings = compute_device.options(cfg)
-    with _lock:
+    callbacks = trace_callbacks(cancelled, progress)
+    with _trace_lock(cancelled):
         attempts, notes = compute_device.plan(settings)
         for backend, ordinal in attempts:
+            check_cancelled(cancelled)
             try:
                 if backend == 'cpu':
                     threads = portable_trace.workers(
                         cfg['rays'], cfg['pixels'], len(parts), settings['threads'],
                         len(incident_faces(cfg)), len(cfg.get('watch_faces', [])),
                     )
-                    outcome = _execute(None, cfg, parts, sources, backend, threads)
+                    outcome = _execute(None, cfg, parts, sources, backend, threads, **callbacks)
                 elif backend == 'metal':
                     import metal_backend
                     name, reason = metal_backend.probe()
                     if not name:
                         raise RuntimeError(reason)
                     threads = 0
-                    outcome = _execute(name, cfg, parts, sources, backend, 0)
+                    outcome = _execute(name, cfg, parts, sources, backend, 0, **callbacks)
                 else:
                     threads = 0
                     gpu = _device(ordinal)
                     with gpu.active():
-                        outcome = _execute(gpu, cfg, parts, sources, backend, 0)
+                        outcome = _execute(gpu, cfg, parts, sources, backend, 0, **callbacks)
             except (RuntimeError, OSError, AttributeError) as exc:
+                check_cancelled(cancelled)
                 if backend == 'cpu':
                     raise RuntimeError(' / '.join([*notes, 'CPU ' + str(exc)])) from exc
                 notes.append(f'{backend.upper()} #{ordinal} 运行失败，{str(exc)[:500]}')
                 continue
+            check_cancelled(cancelled)
             if details is not None:
                 details.update(outcome[-1])
                 details.update(
@@ -192,12 +198,13 @@ def _launch_optix(gpu, dp, params, sbt, count):
         raise RuntimeError(f'OptiX 光学内核运行失败 {rc}')
 
 
-def _queued_trace(gpu, dp, count, depth, buffers, optix_pass=None, sbt=0):
+def _queued_trace(gpu, dp, count, depth, buffers, optix_pass=None, sbt=0, *, cancelled=None):
     """Compact long paths between bounded passes without reseeding or reducing depth."""
     a, b, counter = buffers
     active = count
     first = 0
     while active:
+        check_cancelled(cancelled)
         chunk = _OPTIX_STEPS if optix_pass is not None else _STEPS
         steps = min(depth + 1 - first, chunk if active >= 4096 else 64)
         gpu.cu('MemsetD32_v2', B(counter), U(0), B(1))
@@ -224,7 +231,8 @@ def _queued_trace(gpu, dp, count, depth, buffers, optix_pass=None, sbt=0):
         active = remaining.value
 
 
-def _execute(gpu, cfg, parts, sources, backend, threads):
+def _execute(gpu, cfg, parts, sources, backend, threads, *, cancelled=None, progress=None):
+    check_cancelled(cancelled)
     cpu = backend == 'cpu'
     metal = backend == 'metal'
     cuda = not (cpu or metal)
@@ -296,9 +304,11 @@ def _execute(gpu, cfg, parts, sources, backend, threads):
     absorbed = np.zeros((3, len(parts)), np.float64)
     paths, colors = [], []
     try:
+        check_cancelled(cancelled)
         sbt = upload(gpu.headers) if optix else 0
         vertices, ids = upload(tri), upload(labels)
         gas = build(vertices, len(tri)) if optix else upload(portable_trace.hierarchy(tri, cpu=cpu))
+        check_cancelled(cancelled)
         dp = alloc(C.sizeof(OptixPass if optix else SceneParams)) if cuda else 0
         faces = surface_buffer(parts, cfg['materials'], selected)
         sp = tuple(upload(x) for x in faces) if faces is not None else (0, 0, 0)
@@ -319,12 +329,16 @@ def _execute(gpu, cfg, parts, sources, backend, threads):
                     if 2 * size + 4 <= free.value // 2:
                         base = alloc(2 * size + 4)
                         queues = base, base + size, base + 2 * size
+                if queues is None and cancelled is not None:
+                    # Without the path queue a launch runs all bounces at once.
+                    batch = min(batch, 4096)
             else:
                 queues = alloc(_QUEUE_STRIDE * batch), alloc(_QUEUE_STRIDE * batch), alloc(4)
         tag_ptr = upload(tags) if tags.size else 0
         link_ptr = upload(contacts) if contacts.size else 0
         start = len(ptrs)
         for j, src in enumerate(sources):
+            check_cancelled(cancelled)
             channel = src['channel']
             scale = src['flux'] / flux[channel]
             loss = np.zeros((128, stride), float)
@@ -382,13 +396,19 @@ def _execute(gpu, cfg, parts, sources, backend, threads):
                 tag_ptr, link_ptr, V(*aux.get('center',[0.,0.,0.])), aux.get('width',0.),
                 src.get('medium',-1), len(cfg.get('contacts',[])), len(watch), stride, incident_count,
             )
+
+            def report_progress(done, index=j):
+                progress(index * rays + done, len(sources) * rays)
+
+            callbacks = trace_callbacks(cancelled, report_progress if progress is not None else None)
             if cpu:
-                portable_trace.trace(p, rays, threads, image, sums, loss)
+                portable_trace.trace(p, rays, threads, image, sums, loss, **callbacks)
             elif metal:
                 import metal_backend
-                metal_backend.trace(p, rays, ptrs)
+                metal_backend.trace(p, rays, ptrs, **callbacks)
             else:
                 for begin in range(0, rays, batch):
+                    check_cancelled(cancelled)
                     p.begin = begin
                     count = min(batch, rays - begin)
                     if optix:
@@ -398,13 +418,17 @@ def _execute(gpu, cfg, parts, sources, backend, threads):
                             _launch_optix(gpu, dp, params, sbt, count)
                             gpu.cu('CtxSynchronize')
                         else:
-                            _queued_trace(gpu, dp, count, limit, queues, params, sbt)
+                            _queued_trace(gpu, dp, count, limit, queues, params, sbt, cancelled=cancelled)
                     else:
                         gpu.cu('MemcpyHtoD_v2', B(dp), ref(p), B(C.sizeof(p)))
-                        _queued_trace(gpu, dp, count, limit, queues)
+                        _queued_trace(gpu, dp, count, limit, queues, cancelled=cancelled)
+                    if progress is not None:
+                        report_progress(begin + count)
+                check_cancelled(cancelled)
                 for dest, addr in ((image, p.grid), (sums, p.totals), (loss, p.losses), (polylines, p.paths)):
                     if dest.nbytes:
                         gpu.cu('MemcpyDtoH_v2', P(dest.ctypes.data), B(addr), B(dest.nbytes))
+            check_cancelled(cancelled)
             paths.append(polylines)
             colors.extend([channel] * len(polylines))
             stats = sums.sum(axis=0)

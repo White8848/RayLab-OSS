@@ -6,14 +6,16 @@ RayLab is a desktop and command-line tool for non-sequential Monte Carlo ray tra
 
 ## Download RayLab
 
-[RayLab 0.1.0 Beta 7](https://github.com/White8848/RayLab-OSS/releases/tag/v0.1.0-beta.7) includes Python, Qt, STEP support and the CPU solver. Once installed, skip to [your first simulation](#trace-your-first-rays-without-a-cad-file).
+[RayLab 0.1.0 Beta 8](https://github.com/White8848/RayLab-OSS/releases/tag/v0.1.0-beta.8) includes Python, Qt, STEP support and the CPU solver. Once installed, skip to [your first simulation](#trace-your-first-rays-without-a-cad-file).
 
 | Platform | Installer | How to install | Checksum |
 | --- | --- | --- | --- |
-| Windows x64 | [Download EXE](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.7/RayLab-0.1.0-beta.7-windows-x64-setup.exe) | Run the installer and open **RayLab Beta** from Start. | [SHA-256](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.7/RayLab-0.1.0-beta.7-windows-x64-setup.exe.sha256) |
-| macOS 14 or later, Apple silicon | [Download DMG](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.7/RayLab-0.1.0-beta.7-macOS-arm64.dmg) | Open the disk image and drag **RayLab** to Applications. Experimental Metal acceleration requires M4 or newer. | [SHA-256](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.7/RayLab-0.1.0-beta.7-macOS-arm64.dmg.sha256) |
+| Windows x64 | [Download EXE](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.8/RayLab-0.1.0-beta.8-windows-x64-setup.exe) | Run the installer and open **RayLab Beta** from Start. | [SHA-256](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.8/RayLab-0.1.0-beta.8-windows-x64-setup.exe.sha256) |
+| macOS 14 or later, Apple silicon | [Download DMG](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.8/RayLab-0.1.0-beta.8-macOS-arm64.dmg) | Open the disk image and drag **RayLab** to Applications. Experimental Metal acceleration requires M4 or newer. | [SHA-256](https://github.com/White8848/RayLab-OSS/releases/download/v0.1.0-beta.8/RayLab-0.1.0-beta.8-macOS-arm64.dmg.sha256) |
 
-The Windows installer is unsigned. The Mac app has an ad hoc signature and has not been notarized by Apple. Your system may block the first launch. Compare the SHA-256 digest with the value on the [release page](https://github.com/White8848/RayLab-OSS/releases/tag/v0.1.0-beta.7) before installing.
+The Windows installer is unsigned. The Mac app has an ad hoc signature and has not been notarized by Apple. Your system may block the first launch. Compare the SHA-256 digest with the value on the [release page](https://github.com/White8848/RayLab-OSS/releases/tag/v0.1.0-beta.8) before installing.
+
+In Beta 8, click **停止仿真** or press **Esc** to stop a trace. Fixed runs show progress and keep the last result when stopped. Adaptive runs keep only complete batches. Closing the window stops the trace and prompts you to save unsaved edits. Click the version number to check for updates. Automatic downloads are off by default.
 
 ## Create a project
 
@@ -24,7 +26,7 @@ Choose **新建工程** (New project). Press **Ctrl+N** on Windows or **⌘N** o
 
 An asterisk marks unsaved work. **Ctrl+S** chooses a location on first save, then updates the same file in its original format. Use **Ctrl+Shift+S** (Save As) to make a copy or switch formats. Use **⌘** in place of Ctrl on Mac.
 
-- **Beta 7** defaults to `.raylab` for new projects and Save As. Open or drag a `.raylab` or `.json` project into the workbench. A single `.raylab` ZIP file holds `project.json`, the NPZ mesh if present, and any referenced light distribution, ray and LightTools reference files. After saving, the workbench uses those copies. Changes to the original files do not sync automatically. Keep the original STEP and simulation results separately.
+- **Beta 7 and later** default to `.raylab` for new projects and Save As. Open or drag a `.raylab` or `.json` project into the workbench. A single `.raylab` ZIP file holds `project.json`, the NPZ mesh if present, and any referenced light distribution, ray and LightTools reference files. After saving, the workbench uses those copies. Changes to the original files do not sync automatically. Keep the original STEP and simulation results separately.
 - The **Beta 6 installers** support JSON projects only. To share a `.raylab` project with a Beta 6 user, save it as `.json`. The workbench copies the bundled dependencies alongside the JSON. You can also open an existing JSON project and save a `.raylab` copy.
 
 ## Manage and exchange materials

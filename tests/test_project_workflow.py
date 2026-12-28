@@ -40,6 +40,7 @@ class ProjectWorkflowTests(unittest.TestCase):
     def cleanup_window(self):
         w = self.window
         if w.worker:
+            w.stop_simulation()
             w.worker.wait()
             self.app.processEvents()
         with patch.object(w, 'confirm', return_value=True), patch.object(w, 'store_layout'):
@@ -107,6 +108,75 @@ class ProjectWorkflowTests(unittest.TestCase):
 
     def test_blank_save_reopen_attach_and_save_in_place(self):
         self.check_draft('.raylab', '')
+
+    def test_stop_fixed_during_trace_preserves_previous_result_and_can_rerun(self):
+        self.enterContext(patch('compute_device.local_settings',
+                                return_value=dict(backend='cpu', threads=2, device=-1)))
+        w = self.window
+        self.new('mirror')
+        w.fields['rays'].setValue(3000)
+        w.start()
+        self.finish()
+        previous = w.result
+        w.fields['rays'].setValue(99_999_999)
+        w.run_button.click()
+        self.assertTrue(w.run_button.isEnabled())
+        self.assertTrue(w.stop_action.isEnabled())
+        self.assertIn('停止仿真', w.run_button.text())
+        deadline = time.monotonic() + 10
+        while w.worker and '已追迹' not in w.status.text() and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(.005)
+        self.assertIn('299,999,997', w.status.text())
+        w.run_button.click()
+        self.assertFalse(w.run_button.isEnabled())
+        self.assertFalse(w.stop_action.isEnabled())
+        self.finish()
+        self.assertIs(w.result, previous)
+        self.assertIn('已停止', w.device.text())
+        self.assertTrue(w.run_button.isEnabled())
+        self.assertTrue(w.save_button.isEnabled())
+        self.assertFalse(w.export.isEnabled())  # settings no longer match the previous result
+        self.assertTrue(w.progress.isHidden())
+        w.fields['rays'].setValue(4000)
+        w.start()
+        self.finish()
+        self.assertEqual(w.result['total_rays'], 12000)
+        self.assertTrue(w.export.isEnabled())
+
+    def test_stop_after_trace_before_queued_finish_does_not_publish(self):
+        self.new('mirror')
+        w = self.window
+        w.fields['rays'].setValue(3000)
+        with patch('compute_device.local_settings', return_value=dict(backend='cpu', threads=1, device=-1)):
+            w.start()
+            self.assertTrue(w.worker.wait(10000))
+            self.assertIsNotNone(w.worker.result)
+            w.stop_action.trigger()
+            self.finish()
+        self.assertIsNone(w.result)
+        self.assertFalse(w.export.isEnabled())
+
+    def test_close_during_run_stops_before_prompt_and_respects_cancel_or_save(self):
+        self.new('plate')
+        w = self.window
+        w.show()
+        w.fields['rays'].setValue(99_999_999)
+        destination = self.folder / 'after-stop.raylab'
+        self.save_file.return_value = (str(destination), '')
+        for answer in (W.QDialogButtonBox.Cancel, W.QDialogButtonBox.Save):
+            with patch.object(studio, 'project_prompt', return_value=answer) as prompt:
+                w.start()
+                self.assertFalse(w.close())
+                self.assertTrue(w.worker.stop_requested.is_set())
+                self.assertFalse(w.close())
+                prompt.assert_not_called()
+                self.finish()
+                prompt.assert_called_once()
+                self.assertFalse(w._close_after_stop)
+                self.assertEqual(w.isVisible(), answer == W.QDialogButtonBox.Cancel)
+        with ZipFile(destination) as bundle:
+            self.assertEqual(json.loads(bundle.read('project.json'))['rays'], 99_999_999)
 
     def test_blank_json_save_reopen_attach_and_save_in_place(self):
         self.check_draft('.json', '光学工程 JSON (*.json)')
