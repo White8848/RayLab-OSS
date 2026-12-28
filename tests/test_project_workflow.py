@@ -7,6 +7,7 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
 import numpy as np
 import PyQt5
@@ -92,10 +93,11 @@ class ProjectWorkflowTests(unittest.TestCase):
         self.assertEqual(w.save_as_action.shortcut(), studio.G.QKeySequence('Ctrl+Shift+S'))
         d = NewProjectDialog(w)
         self.assertEqual(d.template(), 'blank')
-        for name in ('', '  ', '.json', '...', 'CON', '../part', 'bad:name'):
+        for name in ('', '  ', '.json', '.raylab', '...', 'CON', '../part', 'bad:name'):
             d.name.setText(name)
             self.assertFalse(d.create.isEnabled(), name)
-        d.name.setText('方案 1')
+        d.name.setText('方案 1.RayLab')
+        self.assertEqual(d.project_name(), '方案 1')
         self.assertTrue(d.create.isEnabled())
         d.show()
         self.app.processEvents()
@@ -104,6 +106,12 @@ class ProjectWorkflowTests(unittest.TestCase):
         d.reject()
 
     def test_blank_save_reopen_attach_and_save_in_place(self):
+        self.check_draft('.raylab', '')
+
+    def test_blank_json_save_reopen_attach_and_save_in_place(self):
+        self.check_draft('.json', '光学工程 JSON (*.json)')
+
+    def check_draft(self, suffix, selected_filter):
         w = self.window
         self.new()
         self.assertTrue(is_draft(w.project))
@@ -117,12 +125,18 @@ class ProjectWorkflowTests(unittest.TestCase):
         self.assertEqual(w.project['mcd'][0], 100)
         w.history(1)
         w.fields['rays'].setValue(2300)
-        path = self.folder / '光学设计 01.json'
-        self.save_file.return_value = (str(path.with_suffix('')), '')
+        path = self.folder / ('光学设计 01' + suffix)
+        self.save_file.return_value = (str(path.with_suffix('')), selected_filter)
         w.save_button.click()
-        self.assertEqual(Path(self.save_file.call_args.args[2]).name, path.name)
+        self.assertEqual(Path(self.save_file.call_args.args[2]).name, '光学设计 01.raylab')
+        self.assertEqual(w.project_path, path)
         self.assertFalse(w.has_unsaved_changes())
-        self.assertTrue(is_draft(project.read(path)))
+        if suffix == '.raylab':
+            with ZipFile(path) as archive:
+                self.assertNotIn('model.npz', archive.namelist())
+                self.assertTrue(is_draft(json.loads(archive.read('project.json'))))
+        else:
+            self.assertTrue(is_draft(project.read(path)))
         self.reopen(path)
         self.assertEqual(w.project['mcd'][0], 654)
         mesh = create_project('plate')['cache']
@@ -141,9 +155,67 @@ class ProjectWorkflowTests(unittest.TestCase):
         self.assertFalse(w.undo_stack)
         w.save_action.trigger()
         self.save_file.assert_called_once()
-        self.assertEqual(project.open_flat(path), w.project)
+        if suffix == '.raylab':
+            with ZipFile(path) as archive:
+                self.assertEqual(archive.read('model.npz'), Path(mesh).read_bytes())
+        else:
+            self.assertEqual(project.open_flat(path), w.project)
         self.reopen(path)
+        self.assertTrue(w.run_button.isEnabled())
+        self.assertEqual(w.project['rays'], 2300)
         self.assertFalse(w.has_unsaved_changes())
+
+    def test_convert_json_move_package_and_save_back_to_json(self):
+        w = self.window
+        source = self.folder / '原工程'
+        cfg = create_project('plate', directory=source)
+        curve = source / '配光.csv'
+        curve.write_bytes(b'0,1\n90,0\n')
+        base = source / '旧工程.json'
+        project.write(base, dict(cfg, backend='cpu', source_mode='angular', angle_csv=curve.name))
+        original = base.read_bytes()
+        self.reopen(base)
+        package = self.folder / '可移植.raylab'
+        self.save_file.return_value = (str(package), '')
+        self.assertTrue(w.save_as())
+        self.assertEqual(base.read_bytes(), original)
+        self.assertEqual(w.project_path, package)
+        self.assertFalse(w.has_unsaved_changes())
+
+        # Move only the archive, leaving all original paths unavailable.
+        destination = self.folder / '新位置'
+        destination.mkdir()
+        moved = package.rename(destination / package.name)
+        source.rename(self.folder / '备份')
+        self.reopen(moved)
+        self.assertEqual(w.project_path, moved)
+        self.assertNotIn('backend', w.project)
+        self.assertEqual(Path(w.project['angle_csv']).read_bytes(), b'0,1\n90,0\n')
+        self.assertTrue(w.run_button.isEnabled())
+        w.fields['rays'].setValue(4200)
+        self.assertTrue(w.save_project())
+        self.save_file.assert_called_once()
+        with ZipFile(moved) as archive:
+            doc = json.loads(archive.read('project.json'))
+            self.assertEqual(doc['rays'], 4200)
+            self.assertEqual(doc['backend'], 'cpu')
+        w.file_stamp -= 1
+        with patch.object(studio, 'project_prompt', return_value=W.QDialogButtonBox.Cancel) as prompt:
+            self.assertFalse(w.save_project())
+            prompt.assert_called_once()
+
+        copy = destination / '另存.json'
+        self.save_file.return_value = (str(copy), '')
+        self.assertTrue(w.save_as())
+        self.assertEqual(w.project_path, copy)
+        self.assertFalse(w.has_unsaved_changes())
+        self.reopen(copy)
+        self.assertEqual(w.project['rays'], 4200)
+        exported = project.open_flat(copy)
+        self.assertEqual(exported['backend'], 'cpu')
+        for node, key in project.refs(exported):
+            self.assertTrue(Path(node[key]).is_relative_to(destination))
+        self.assertEqual(Path(exported['angle_csv']).read_bytes(), b'0,1\n90,0\n')
 
     def test_template_mesh_and_save_as_preserve_history_and_valid_results(self):
         w = self.window
@@ -183,6 +255,64 @@ class ProjectWorkflowTests(unittest.TestCase):
         self.assertFalse(w.undo_stack)
         self.assertEqual(w.receivers.rowCount(), 0)
         self.assertTrue(w.start_page.import_button.isEnabled())
+
+    def test_bundle_keeps_solution_history_and_replayable_study(self):
+        from study_dialog import StudyDialog
+
+        w = self.window
+        self.new('mirror')
+        w.fields['rays'].setValue(3000)
+        with patch('compute_device.local_settings', return_value=dict(backend='cpu', threads=1, device=-1)):
+            w.start()
+            self.finish()
+        path = self.folder / '反射镜.raylab'
+        self.save_file.return_value = (str(path), '')
+        self.assertTrue(w.save_project())
+        self.assertEqual(list(self.folder.glob('*.npz')), [])
+        private = Path(w.project['cache'])
+        self.assertTrue(private.is_file())
+        w.history(-1)
+        self.assertFalse(w.export.isEnabled())
+        w.history(1)
+        self.assertTrue(w.export.isEnabled())
+        self.assertFalse(w.has_unsaved_changes())
+        report = self.folder / '报告.json'
+        self.save_file.return_value = (str(report), '')
+        w.export_result('json')
+        self.assertEqual(project.read(report)['scene']['cache'], '反射镜.raylab!/model.npz')
+        study = self.folder / '扫描.json'
+        self.save_file.return_value = (str(study), '')
+        dialog = StudyDialog(w.project, parent=w)
+        dialog.scan.study = dict(project=deepcopy(w.project), mode='scan', rows=[])
+        dialog.scan.export('json')
+        self.assertEqual(dialog.scan.study['project'], w.project)
+        dialog.reject()
+        self.new()
+        self.assertFalse(private.exists())
+        replay = project.read(study)['project']
+        self.assertEqual(Path(replay['cache']).parent, self.folder)
+        project.check(replay)
+
+    def test_changed_input_cannot_replace_a_saved_bundle(self):
+        w = self.window
+        self.new('plate')
+        path = self.folder / '保留.raylab'
+        self.save_file.return_value = (str(path), '')
+        self.assertTrue(w.save_project())
+        before = path.read_bytes()
+        self.save_file.return_value = (str(Path(w.project['cache']).with_name('临时.raylab')), '')
+        self.assertFalse(w.save_as())
+        self.errors.assert_called_once()
+        self.errors.reset_mock()
+        self.new('mirror')
+        mesh = Path(w.project['cache'])
+        mesh.write_bytes(Path(create_project('plate')['cache']).read_bytes())
+        self.save_file.return_value = (str(path), '')
+        self.assertFalse(w.save_project())
+        self.errors.assert_called_once()
+        self.assertIsNone(w.project_path)
+        self.assertTrue(w.has_unsaved_changes())
+        self.assertEqual(path.read_bytes(), before)
 
     def test_cancel_or_failed_save_does_not_replace_unsaved_project(self):
         w = self.window
@@ -225,6 +355,11 @@ class ProjectWorkflowTests(unittest.TestCase):
         with patch.object(studio, 'project_prompt', return_value=W.QDialogButtonBox.Discard):
             self.open_file.return_value = (str(path), '')
             w.import_cad()
+            self.finish(failed=True)
+            corrupted = self.folder / '损坏.raylab'
+            corrupted.write_bytes(b'not a zip')
+            self.open_file.return_value = (str(corrupted), '')
+            w.open_project()
             self.finish(failed=True)
         self.assertIs(w.result, previous)
         self.assertTrue(w.export.isEnabled())

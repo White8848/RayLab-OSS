@@ -603,7 +603,15 @@ class _Page(W.QWidget):
         try:
             if not Path(path).suffix:
                 path += '.' + ext
-            export_study(self.study, path)
+            bundle = getattr(self.dialog.parent(), 'bundle_dir', None)
+            if bundle and Path(path).suffix.lower() == '.json':
+                # Replaying a scan must still work after the desktop project closes.
+                from project_bundle import copy_inputs
+                project = deepcopy(self.study['project'])
+                with copy_inputs(project, Path(path).resolve().parent, only_from=Path(bundle.name).resolve()):
+                    export_study(dict(self.study, project=project), path)
+            else:
+                export_study(self.study, path)
             self.dialog.status.setText('已导出 ' + Path(path).name)
         except Exception as exc:
             W.QMessageBox.warning(self, '无法导出', str(exc))

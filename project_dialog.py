@@ -135,7 +135,9 @@ class NewProjectDialog(W.QDialog):
 
     def project_name(self):
         name = self.name.text().strip()
-        return name[:-5].strip() if name.lower().endswith('.json') else name
+        if name.lower().endswith(('.raylab', '.json')):
+            return name.rsplit('.', 1)[0].strip()
+        return name
 
     def check_name(self):
         name = self.project_name()
@@ -148,7 +150,7 @@ class NewProjectDialog(W.QDialog):
             message = ''
         self.create.setEnabled(not message)
         self.message.setStyleSheet('font-size:12px; color:' + ('#b52d30' if message else GREY))
-        self.message.setText(message or shortcut_hint('首次按 Ctrl+S 时选择保存位置。'))
+        self.message.setText(message or shortcut_hint('首次按 Ctrl+S 时选择保存位置，默认保存为 .raylab。'))
 
     def template(self):
         return self.options.checkedButton().property('template')
@@ -204,7 +206,7 @@ class StartPage(W.QFrame):
         self.hint.setText('可先在属性编辑器设置光源、接收器和追迹参数。' if draft else
                           '从空白工程开始，或选用可直接仿真的平板和反射镜模板。')
         self.drop_note.setText('拖入 STEP、STP 或 NPZ 文件，保留已修改的参数。' if draft else
-                               '也可拖入 JSON 工程、STEP、STP 或 NPZ 模型')
+                               '也可拖入 .raylab、JSON 工程或 STEP、STP、NPZ 模型')
         self.new_button.setVisible(not draft)
         self.open_button.setVisible(not draft)
         primary = self.import_button if draft else self.new_button

@@ -19,10 +19,13 @@ The Windows installer is unsigned. The Mac app has an ad hoc signature and has n
 
 Choose **新建工程** (New project). Press **Ctrl+N** on Windows or **⌘N** on Mac.
 
-- Choose **空白工程** to edit the light sources, detector and sampling settings. You can save and reopen this draft in the desktop app. Drag in a STEP, STP or NPZ model and save again to get a project you can run from the command line. Check lamp and detector positions after import. The app fits default positions to the model and keeps custom positions and arrays.
+- Choose **空白工程** to edit the light sources, detector and sampling settings. You can save and reopen this draft in the desktop app. Drag in a STEP, STP or NPZ model before running a simulation. Check lamp and detector positions after import. The app fits default positions to the model and keeps custom positions and arrays.
 - Choose **透光平板** (transparent plate) or **45° 反射镜** (mirror), then press **F5** or **⌘R** to run without a CAD file.
 
-An asterisk marks unsaved work. **Ctrl+S** chooses a location on first save, then updates that file. **Ctrl+Shift+S** saves a copy. Use **⌘** in place of Ctrl on Mac. Keep the template’s NPZ mesh next to its JSON when moving the project.
+An asterisk marks unsaved work. **Ctrl+S** chooses a location on first save, then updates the same file in its original format. Use **Ctrl+Shift+S** (Save As) to make a copy or switch formats. Use **⌘** in place of Ctrl on Mac.
+
+- The [current source build](#build-the-cpu-version-from-source) defaults to `.raylab` for new projects and Save As. Open or drag a `.raylab` or `.json` project into the workbench. A single `.raylab` ZIP file holds `project.json`, the NPZ mesh if present, and any referenced light distribution, ray and LightTools reference files. After saving, the workbench uses those copies. Changes to the original files do not sync automatically. Keep the original STEP and simulation results separately.
+- The **Beta 6 installers** support JSON projects only. To share a `.raylab` project with a Beta 6 user, save it as `.json`. The workbench copies the bundled dependencies alongside the JSON. You can also open an existing JSON project and save a `.raylab` copy.
 
 ## Manage and exchange materials
 
@@ -89,7 +92,7 @@ Return to the main workbench. Drag in a `.step` or `.stp` file, or use **文件 
 
 To map light on a part, right-click a CAD face, choose **设为面接收器…** (Set as face receiver) and enable **入射照度分布** (Incident illuminance). Place the main detector beyond the selected faces because it terminates rays. Run again and inspect **三维模型** (3D model). A ray can strike several faces, so adding their fluxes can count the same light more than once.
 
-For a portable copy, use **文件 → 导出 AI 工程包…** (File → Export AI project bundle). An ordinary project JSON references the mesh and any external source files. Keep those files together when moving the project.
+To move a project, copy the `.raylab` file or keep the JSON and its dependencies together with their relative paths intact. The command line, MCP and AI recipes still use JSON. After adding a model, save as `.json` or use **文件 → 导出 AI 工程包…** (File → Export AI project bundle) to create a folder with `project.json` and its dependencies.
 
 ## Compare two mirrors from the command line
 

@@ -353,9 +353,10 @@ def compile_project(base, spec, roles, changes, directory, *, mesh_store=None):
             node[key] = 'model.npz'
         else:
             p = Path(node[key])
-            if p.suffix.lower() not in ('.csv', '.ies', '.txt', '.dat'):
-                raise ValueError('不支持的配光文件格式')
-            node[key] = f'input-{j}{p.suffix.lower()}'
+            ext = p.suffix.lower()
+            if ext not in ('.csv', '.ies', '.txt', '.dat') and not (key == 'path' and ext == '.lts'):
+                raise ValueError('不支持的配光或参考文件格式')
+            node[key] = f'input-{j}{ext}'
             shutil.copyfile(p, out / node[key])
     write(out / 'project.json', doc)
     cfg = open_flat(out / 'project.json')

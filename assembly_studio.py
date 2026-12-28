@@ -1,10 +1,12 @@
 """光迹 RayLab · RGB 发光组件工程仿真。"""
 
 from copy import deepcopy
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import traceback
 
 import numpy as np
@@ -42,6 +44,7 @@ from ui_kit import (
 )
 import adaptive_trace as adaptive
 from app_paths import DIALOG_DIR, WORK_DIR
+from project_bundle import bundle_document, check_mesh, copy_inputs, project_files, read_bundle, write_bundle
 from project_dialog import NewProjectDialog, StartPage, project_prompt
 from project_draft import attach_model, blank_project, is_draft, validate_draft
 from camera_model import camera, measurement_name
@@ -67,18 +70,12 @@ MAPS = {
 }
 MATERIAL_KEYS = ('kind', 'rho', 'specular', 'ior', 'mu_a', 'mu_s', 'g', 'loading')
 AXES = {key: key for key in ('+Y', '-Y', '+X', '-X', '+Z', '-Z')}
-DROP_TASKS = {'.step': 'import', '.stp': 'import', '.npz': 'import', '.json': 'open'}
+DROP_TASKS = {'.step': 'import', '.stp': 'import', '.npz': 'import', '.json': 'open', '.raylab': 'open'}
+JSON_FILTER = '光学工程 JSON (*.json)'
 
 
 def incident_mode(index):
     return f'incident:{index}' if index else 'incident'
-
-
-def project_files(cfg):
-    from raylab_ai.project import refs
-    for node, key in refs(cfg):
-        if key != 'cache' or not is_draft(cfg):
-            yield node, key
 
 
 def read_project(filename, cfg=None):
@@ -89,7 +86,7 @@ def read_project(filename, cfg=None):
     if cfg is None:
         cfg = read(path)
     if not isinstance(cfg.get('cache'), str):
-        raise ValueError('请选择装配工程 JSON。基础算例请从“基础算例”窗口打开。')
+        raise ValueError('请选择装配工程。基础算例请从“基础算例”窗口打开。')
     for node, key in project_files(cfg):
         node[key] = str(ref(path.parent, node[key]))
     if not is_draft(cfg) and not Path(cfg['cache']).is_file():
@@ -113,6 +110,7 @@ class Job(C.QThread):
         self.cfg = deepcopy(cfg)
         self.problem = self.result = self.parts = None
         self.draft = None
+        self.bundle_dir = None
         self.hardware = {}
         self.stopped_empty = False
 
@@ -137,7 +135,12 @@ class Job(C.QThread):
             elif self.task == 'open':
                 from raylab_ai import project as api
                 self.file_stamp = Path(self.path).stat().st_mtime_ns
-                doc = api.read(self.path)
+                if Path(self.path).suffix.lower() == '.raylab':
+                    self.stage.emit('正在读取 RayLab 工程包…')
+                    self.bundle_dir = TemporaryDirectory(prefix='raylab-', ignore_cleanup_errors=True)
+                    doc = read_bundle(self.path, Path(self.bundle_dir.name).resolve())
+                else:
+                    doc = api.read(self.path)
                 if 'extends' in doc:
                     import uuid
                     self.stage.emit('正在构建 AI 配方并检查实体与评价区…')
@@ -205,6 +208,8 @@ class Job(C.QThread):
             self.stage.emit('正在准备三维视图…')
             warm_view()
         except Exception as exc:
+            if self.bundle_dir:
+                self.bundle_dir.cleanup()
             self.problem = (str(exc), traceback.format_exc())
 
 
@@ -234,6 +239,7 @@ class MainWindow(W.QMainWindow):
         self.file_hardware = {}
         self.file_stamp = None
         self.recipe_path = None
+        self.bundle_dir = None
         self.last_directory = DIALOG_DIR
         self.template = None
         self.undo_stack, self.redo_stack = [], []
@@ -1814,9 +1820,9 @@ class MainWindow(W.QMainWindow):
         v.addWidget(scroll, 1)
         for title, info in [
             ('Ctrl + N', '新建空白工程，或选择可直接仿真的透光平板、45° 反射镜模板。'),
-            ('Ctrl + O / I', '打开工程或导入模型。也可将单个 JSON、STEP、STP 或 NPZ 文件拖入窗口。'),
-            ('Ctrl + S', '保存当前工程。首次保存时选择位置，标题中的 * 表示有未保存的内容。'),
-            ('Ctrl + Shift + S', '另存为新文件。迁移工程时请一并保留引用的网格和配光文件。'),
+            ('Ctrl + O / I', '打开工程或导入模型。可拖入 .raylab、JSON、STEP、STP 或 NPZ 文件。'),
+            ('Ctrl + S', '新工程默认保存为 .raylab，包含网格和外部数据。已有工程按原格式保存。'),
+            ('Ctrl + Shift + S', '另存为 .raylab 或 JSON。迁移 JSON 时请一同复制引用的文件。'),
             ('工程树', '选中零件编辑材料，单击眼睛切换显示，右键可单独显示。'),
             ('三维模型', '左键拖动旋转，右键单击打开菜单，右键拖动平移，滚轮缩放。按 F 适配窗口。'),
             ('视角', '单击方向立方体切换朝向，比例保持不变。单击小房子恢复初始视图。'),
@@ -2226,13 +2232,25 @@ class MainWindow(W.QMainWindow):
 
         audit(self)
 
+    def _report_scene(self):
+        """Identify packaged inputs in reports without exposing temporary paths."""
+        if not self.project_path or self.project_path.suffix.lower() != '.raylab':
+            return self.cfg
+        _, members = bundle_document(self.saved)
+        scene = deepcopy(self.cfg)
+        for node, key in project_files(scene):
+            name = members.get(Path(node[key]))
+            if name:
+                node[key] = f'{self.project_path.name}!/{name}'
+        return scene
+
     def reference(self):
         if self.result is None or self.cfg != self.project or self.worker:
             return
         try:
             from reference_dialog import ReferenceDialog
 
-            d = ReferenceDialog(self.cfg, self.result, parent=self)
+            d = ReferenceDialog(self._report_scene(), self.result, parent=self)
             d.exec_()
             d.deleteLater()
         except Exception as exc:
@@ -2253,6 +2271,9 @@ class MainWindow(W.QMainWindow):
             self.parts = job.parts
             if not preserve:
                 if not attaching:
+                    if self.bundle_dir:
+                        self.bundle_dir.cleanup()
+                    self.bundle_dir = getattr(job, 'bundle_dir', None)
                     self.saved = deepcopy(job.cfg)
                     recipe = getattr(job, 'recipe_path', None)
                     self.recipe_path = Path(recipe).resolve() if recipe else None
@@ -2675,7 +2696,8 @@ class MainWindow(W.QMainWindow):
         if self.worker is not None:
             return
         path, _ = W.QFileDialog.getOpenFileName(
-            self, '打开光学工程或 AI 配方', str(self.last_directory), '光学工程或配方 (*.json)'
+            self, '打开光学工程或 AI 配方', str(self.last_directory),
+            '光学工程或配方 (*.raylab *.json);;RayLab 工程 (*.raylab);;JSON 工程或配方 (*.json)'
         )
         if path and self.prepare_switch('open'):
             self.launch('open', path=path)
@@ -2728,23 +2750,54 @@ class MainWindow(W.QMainWindow):
                     return None
             return path
         if self.project_path:
-            name = self.project_path.with_name(self.project_path.stem + '_副本.json')
+            name = self.project_path.with_name(self.project_path.stem + '_副本.raylab')
         else:
-            name = self.last_directory / (self.current_name + '.json')
-        filename, _ = W.QFileDialog.getSaveFileName(
-            self, '工程另存为' if save_as else '保存光学工程', str(name), '光学工程 (*.json)'
+            name = self.last_directory / (self.current_name + '.raylab')
+        filename, selected = W.QFileDialog.getSaveFileName(
+            self, '工程另存为' if save_as else '保存光学工程', str(name),
+            f'RayLab 工程 (*.raylab);;{JSON_FILTER}'
         )
         if not filename:
             return None
         path = Path(filename)
-        if path.suffix.lower() != '.json':
-            # The native picker confirmed only the original name, before adding .json.
-            path = Path(filename + '.json')
+        if selected == JSON_FILTER and path.suffix.lower() == '.raylab':
+            path = path.with_suffix('.json')
+        elif path.suffix.lower() not in ('.raylab', '.json'):
+            path = Path(filename + ('.json' if selected == JSON_FILTER else '.raylab'))
+        if path != Path(filename):
+            # The native picker confirmed only the original name.
             if path.exists() and project_prompt(
                 self, '确认覆盖', f'“{path.name}”已存在。是否覆盖？', kind='overwrite',
             ) != W.QDialogButtonBox.Yes:
                 return None
         return path
+
+    def _save_json(self, path, doc):
+        parent = path.resolve().parent
+        # A JSON file must remain usable once this window releases the unpacked files.
+        copies = (copy_inputs(doc, parent, only_from=Path(self.bundle_dir.name).resolve())
+                  if self.bundle_dir else nullcontext({}))
+        with copies as moved:
+            if self.template:
+                from project_templates import store_mesh
+                mesh = store_mesh(parent, self.template, Path(doc['cache']).read_bytes())
+                moved[doc['cache']] = str(mesh)
+                doc['cache'] = str(mesh)
+            for obj, key in project_files(doc):
+                target = Path(obj[key]).resolve()
+                try:
+                    obj[key] = os.path.relpath(target, parent)
+                except ValueError:
+                    obj[key] = str(target)
+            data = json.dumps(doc, indent=2, ensure_ascii=False, allow_nan=False).encode('utf-8')
+            stream = C.QSaveFile(str(path))
+            if (
+                not stream.open(C.QIODevice.WriteOnly)
+                or stream.write(data) != len(data)
+                or not stream.commit()
+            ):
+                raise OSError(stream.errorString())
+        return moved
 
     def save_project(self, *, save_as=False):
         if self.project is None or self.worker is not None:
@@ -2771,36 +2824,32 @@ class MainWindow(W.QMainWindow):
             # Match the canonical parent used when the project is reopened.
             # On macOS /var may be a link to /private/var.
             destination = path.resolve()
+            if self.bundle_dir and destination.is_relative_to(Path(self.bundle_dir.name).resolve()):
+                raise ValueError('这是工程临时目录，请另选保存位置。')
             if destination == LIBRARY.resolve():
                 raise ValueError('请另选文件，避免覆盖个人材料库。')
             if destination == self.recipe_path:
                 raise ValueError('请为展开后的工程另选文件，避免覆盖原始 AI 配方。')
-            if self.template:
-                # Keep a template's small mesh beside its JSON, independent of app caches.
-                from project_templates import store_mesh
-                mesh = store_mesh(destination.parent, self.template, Path(doc['cache']).read_bytes())
-                doc['cache'] = str(mesh)
             for obj, key in project_files(doc):
-                target = Path(obj[key]).resolve()
-                if destination == target:
+                if destination == Path(obj[key]).resolve():
                     raise ValueError('请选择其他文件，避免覆盖工程输入。')
-                try:
-                    obj[key] = os.path.relpath(target, destination.parent)
-                except ValueError:
-                    obj[key] = str(target)
-            data = json.dumps(doc, indent=2, ensure_ascii=False, allow_nan=False).encode('utf-8')
-            stream = C.QSaveFile(str(path))
-            if (
-                not stream.open(C.QIODevice.WriteOnly)
-                or stream.write(data) != len(data)
-                or not stream.commit()
-            ):
-                raise OSError(stream.errorString())
-            if self.template:
-                # Relocation changes no optics. Keep undo and solved snapshots in sync.
+            bundled = path.suffix.lower() == '.raylab'
+            if bundled:
+                if self.bundle_dir is None:
+                    self.bundle_dir = TemporaryDirectory(prefix='raylab-', ignore_cleanup_errors=True)
+                with copy_inputs(doc, Path(self.bundle_dir.name).resolve()) as moved:
+                    if self.project['cache'] in moved:
+                        check_mesh(doc['cache'], self.parts)
+                    write_bundle(path, doc)
+                self.template = None
+            else:
+                moved = self._save_json(path, doc)
+            if moved:
+                # A change of storage location does not invalidate a simulation or undo.
                 for cfg in (self.project, self.cfg, self.snapshot, *self.undo_stack, *self.redo_stack):
                     if cfg is not None:
-                        cfg['cache'] = str(mesh)
+                        for obj, key in project_files(cfg):
+                            obj[key] = moved.get(obj[key], obj[key])
             self.saved = deepcopy(self.project)
             self.project_path = path
             self.file_stamp = path.stat().st_mtime_ns
@@ -2808,7 +2857,8 @@ class MainWindow(W.QMainWindow):
             self.current_name = path.stem
             self.refresh()
             self.append_log(f'已保存工程    {path}')
-            self.mark('已保存  ·  请保留网格和配光文件' if self.parts else '已保存  ·  待导入模型', BLUE, str(path))
+            status = '已保存单文件工程' if bundled else '已保存 JSON  ·  请保留引用的文件'
+            self.mark(status if self.parts else '已保存  ·  待导入模型', BLUE, str(path))
             return True
         except Exception as exc:
             self.error('工程保存失败', str(exc))
@@ -2890,7 +2940,7 @@ class MainWindow(W.QMainWindow):
             else:
                 data = {k: v for k, v in self.result.items() if isinstance(v, (int, float, str))}
                 data.update(
-                    scene=self.cfg,
+                    scene=self._report_scene(),
                     convergence=self.result.get('convergence'),
                     repeat_batches=self.result.get('repeat_batches'),
                     camera_sensor=self.result['camera_sensor'],
@@ -2971,6 +3021,8 @@ class MainWindow(W.QMainWindow):
             event.ignore()
         elif self.confirm():
             self.store_layout()
+            if self.bundle_dir:
+                self.bundle_dir.cleanup()
             event.accept()
         else:
             event.ignore()

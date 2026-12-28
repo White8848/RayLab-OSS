@@ -47,7 +47,8 @@ class DropImportTests(unittest.TestCase):
 
     def test_single_local_file_routes_to_existing_workflow_as_copy(self):
         self.assertTrue(self.window.acceptDrops())
-        for extension, task in [('STEP', 'import'), ('stp', 'import'), ('NpZ', 'import'), ('json', 'open')]:
+        for extension, task in [('STEP', 'import'), ('stp', 'import'), ('NpZ', 'import'),
+                                ('json', 'open'), ('RayLab', 'open')]:
             with self.subTest(extension=extension):
                 url = self.file('装配 模型.' + extension)
                 enter, drop = self.drag(url)
