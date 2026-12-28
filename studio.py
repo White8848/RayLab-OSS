@@ -10,7 +10,7 @@ import numpy as np
 from matplotlib.figure import Figure
 from scene import DEFAULTS, validate, build_mesh
 from desktop_ui import MACOS, FONT_STACK, NUMBER_FONT, RUN_HINT, bind_key, menu_title, shortcut_hint
-from studio_plot import Canvas, draw_map, draw_paths, draw_profile, coord, CYAN, GOLD, BG
+from studio_plot import Canvas, draw_map, draw_paths, draw_profile, coord, CYAN, GOLD, BG, VIEW_BG
 
 Qt = C.Qt
 BLUE = '#1262c5'
@@ -836,7 +836,7 @@ class MainWindow(W.QMainWindow):
                     mesh = build_mesh(cfg)
             except ValueError as exc:
                 self.view.figure.clear()
-                self.view.figure.set_facecolor('#192939')
+                self.view.figure.set_facecolor(VIEW_BG)
                 self.view_ax = None
                 self.view_info.setText('模型参数待确认')
                 self.view_info.setToolTip(str(exc))

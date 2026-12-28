@@ -11,7 +11,7 @@ MUTED = '#4c6179'
 GRID = '#d4dce6'
 CYAN = '#1262c5'
 GOLD = '#b15c12'
-VIEW_BG = '#192939'
+VIEW_BG = '#f8fafc'
 
 
 def coord(cfg):
@@ -134,39 +134,31 @@ def draw_paths(fig, cfg, result, ray_count=96):
     ax.set_box_aspect(hi - lo, zoom=.92)
     ax.set_axis_off()
     ax.view_init(26, -56)
-    base = []
-    for tick in np.linspace(-size, size, 17):
-        base.extend([[[tick, -size, 0], [tick, size, 0]], [[-size, tick, 0], [size, tick, 0]]])
-    ax.add_collection3d(Line3DCollection(base, colors='#526b83', lw=.5, alpha=.40, zorder=-1))
     frame = np.array([[-w, -w, h], [w, -w, h], [w, w, h], [-w, w, h]])
-    ax.add_collection3d(Poly3DCollection([frame], facecolor='#257fc8', alpha=.19, zorder=0))
-    lines = []
-    for k in np.linspace(-w, w, 11):
-        lines.extend([[[k, -w, h], [k, w, h]], [[-w, k, h], [w, k, h]]])
-    ax.add_collection3d(Line3DCollection(lines, colors='#5eadef', lw=.55, alpha=.72, zorder=1))
-    ax.plot(*np.vstack((frame, frame[0])).T, lw=.9, color='#8ec9ff', zorder=2)
-    ax.plot([0, 0], [0, 0], [0, h], lw=.8, color='#88a7b8', ls='--', zorder=1)
+    ax.add_collection3d(Poly3DCollection([frame], facecolor='#2b96d00c', edgecolor='#227aadc3',
+                                         lw=.9, linestyle='--', zorder=0))
+    ax.plot([0, 0], [0, 0], [0, h], lw=.8, color=MUTED, ls='--', zorder=1)
     if len(mesh):
         # Very large STL files are decimated only in this preview.
         faces = mesh[::max(1, int(np.ceil(len(mesh)/3500)))]
         glass = cfg['mode'] == 'glass'
-        ax.add_collection3d(Poly3DCollection(faces, facecolor='#59bacb' if glass else '#759fc2',
-                                              edgecolor='#83adb9', lw=.18, alpha=.23 if glass else .58, zorder=3))
+        ax.add_collection3d(Poly3DCollection(faces, facecolor='#2595b0' if glass else '#5f87ab',
+                                              edgecolor='none', alpha=.23 if glass else .58, zorder=3))
     if ray_count and len(paths) and paths.ndim == 3:
         segments = bounded_lines(paths, lo, hi)
         if len(segments):
-            ax.add_collection3d(Line3DCollection(segments, colors='#ffca66', linewidth=.96,
+            ax.add_collection3d(Line3DCollection(segments, colors='#d4660a', linewidth=.96,
                                                 alpha=min(.91, 6.5/np.sqrt(len(paths))), zorder=4))
     a = np.linspace(0, 2*np.pi, 64)
     r = cfg['source_radius']
-    ax.plot(r*np.cos(a), r*np.sin(a), np.zeros_like(a), color='#fff3cd', lw=1.8, zorder=5)
-    ax.scatter([0], [0], [0], s=12, color='#fff0bf', zorder=6)
-    for end, name, color in [((size,0,0),'X','#fa9188'), ((0,size,0),'Y','#8fdeb1'),
-                             ((0,0,h),'Z','#8dc5ff')]:
+    ax.plot(r*np.cos(a), r*np.sin(a), np.zeros_like(a), color=GOLD, lw=1.8, zorder=5)
+    ax.plot([0], [0], [0], 'o', ms=3.5, color='#ffb44a', mec=GOLD, zorder=6)
+    for end, name, color in [((size,0,0),'X','#cb3542'), ((0,size,0),'Y','#098453'),
+                             ((0,0,h),'Z','#1468cf')]:
         ax.plot(*np.array([[0,0,0], end]).T, color=color, lw=.9, alpha=.75, zorder=5)
         ax.text(*end, '  '+name, color=color, fontsize=9, weight='bold', zorder=7)
-    fig.text(.025, .946, 'ORTHO    /    mm', color='#aac2db', fontsize=8, weight='medium')
+    fig.text(.025, .946, 'ORTHO    /    mm', color=MUTED, fontsize=8, weight='medium')
     fig.text(.975, .946, f"Z  {h:g} mm     |     {2*w:g} × {2*w:g} mm",
-             ha='right', color='#aac2db', fontsize=8)
-    fig.text(.025, .047, f"{len(mesh):,} triangles", color='#9bb4cd', fontsize=8)
+             ha='right', color=MUTED, fontsize=8)
+    fig.text(.025, .047, f"{len(mesh):,} triangles", color=MUTED, fontsize=8)
     return ax

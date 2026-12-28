@@ -1050,7 +1050,7 @@ class SurfaceDialog(_Dialog):
         self.view.face_mode = True
         self.view.ray_count = 0
         self.view.clip_axis = -1
-        self.view.grid_visible = self.view.plane_visible = False
+        self.view.plane_visible = False
         self.view.facePicked.connect(self._picked)
         bounds = np.asarray(self.part['bbox'], dtype=float)
         center = bounds.mean(axis=0).tolist()

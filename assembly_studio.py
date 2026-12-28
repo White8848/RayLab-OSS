@@ -228,6 +228,7 @@ class MainWindow(W.QMainWindow):
         self.loading = True
         self.worker = self.project = self.saved = self.cfg = self.result = self.project_path = None
         self.basic = self.map_ax = self.error_text = None
+        self._heat_key = self._profile_key = None
         self.failed = False
         self.selection = 0
         self.parts = []
@@ -1006,7 +1007,7 @@ class MainWindow(W.QMainWindow):
         self.view.setToolTip('右键单击可设置面接收器、编辑材料或隐藏零件，右键拖动平移。Shift + 单击编辑表面属性。')
         overlay = W.QVBoxLayout(self.view)
         overlay.setContentsMargins(15, 12, 12, 10)
-        self.view_info = label('正交投影', 12, '#c1d9f6')
+        self.view_info = label('正交投影', 12, GREY)
         self.view_info.setAttribute(Qt.WA_TransparentForMouseEvents)
         overlay.addWidget(self.view_info, 0, Qt.AlignLeft)
         overlay.addStretch()
@@ -1041,17 +1042,14 @@ class MainWindow(W.QMainWindow):
         self.receiver_layer.setEnabled(False)
         h.addWidget(self.receiver_layer)
         h.addWidget(self.ray_limit)
-        for name, tip, attr in [
-            ('target', '显示接收面', 'plane_visible'),
-            ('grid', '显示网格', 'grid_visible'),
-        ]:
-            b = tool(name, tip)
-            b.setCheckable(True)
-            b.setChecked(True)
-            b.clicked.connect(lambda yes, k=attr: self.set_layer(k, yes))
-            h.addWidget(b)
+        plane = tool('target', '显示接收面', self.toggle_plane)
+        plane.setCheckable(True)
+        plane.setChecked(self.view.plane_visible)
+        h.addWidget(plane)
         v.addWidget(tools)
         self.cut.currentIndexChanged.connect(self.view_settings)
+        self.slider.sliderMoved.connect(self.view.preview_motion)
+        self.slider.sliderReleased.connect(self.view.finish_motion)
         self.slider.valueChanged.connect(self.view_settings)
         self.ray_limit.currentIndexChanged.connect(self.view_settings)
         self.receiver_layer.currentIndexChanged.connect(self.view_settings)
@@ -1329,8 +1327,8 @@ class MainWindow(W.QMainWindow):
             self.pages.setCurrentIndex(3)
             self.append_log('固定参考结果  ·  ' + self.current_name)
 
-    def set_layer(self, key, visible):
-        setattr(self.view, key, visible)
+    def toggle_plane(self, visible):
+        self.view.plane_visible = visible
         self.view.update()
 
     def orient(self, name):
@@ -2268,6 +2266,8 @@ class MainWindow(W.QMainWindow):
             self.project = deepcopy(job.cfg)
             self.cfg = deepcopy(job.cfg) if job.result is not None else None
             self.result = job.result
+            # A new solve can have identical controls but different data.
+            self._heat_key = self._profile_key = self.map_ax = None
             self.parts = job.parts
             if not preserve:
                 if not attaching:
@@ -2523,27 +2523,31 @@ class MainWindow(W.QMainWindow):
         return f"{scope}  ·  {stats['tile_mm']:.2g} mm 分区  ·  指向像素查看数值"
 
     def draw_heat(self):
-        if self.result:
-            self.map_ax = draw_map(
-                self.heat.figure,
-                self.cfg,
-                self.result,
-                self.map_mode.currentData(),
-                self.scale.currentData(),
-                self.circle.isChecked(),
-            )
+        if not self.result or self.pages.currentIndex() != 1:
+            return
+        # Keep the axes on tab switches. Qt and Matplotlib still redraw them
+        # at the current size and DPI, including after a hidden resize.
+        key = self.map_mode.currentData(), self.scale.currentData(), self.circle.isChecked()
+        if key != self._heat_key:
+            self.map_ax = draw_map(self.heat.figure, self.cfg, self.result, *key)
+            self._heat_key = key
             self.heat.draw_idle()
-            self.hover.setText(self.chart_note())
+        self.hover.setText(self.chart_note())
 
     def draw_profile(self):
-        if self.result:
-            method = self.method.currentData()
-            xy = axes_of(self.cfg)
-            self.first.setText('━  ' + ('r' if method == 'radial' else xy[0]))
-            self.second.setText('━  ' + xy[1])
-            self.second.setVisible(method != 'radial')
-            draw_profile(self.profile.figure, self.cfg, self.result, self.map_mode.currentData(), method)
-            self.profile.draw_idle()
+        if not self.result or self.pages.currentIndex() != 2:
+            return
+        method = self.method.currentData()
+        key = self.map_mode.currentData(), method
+        if key == self._profile_key:
+            return
+        xy = axes_of(self.cfg)
+        self.first.setText('━  ' + ('r' if method == 'radial' else xy[0]))
+        self.second.setText('━  ' + xy[1])
+        self.second.setVisible(method != 'radial')
+        draw_profile(self.profile.figure, self.cfg, self.result, *key)
+        self._profile_key = key
+        self.profile.draw_idle()
 
     def draw_charts(self):
         self.draw_heat()

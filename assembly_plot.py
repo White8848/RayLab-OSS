@@ -1,16 +1,17 @@
 """Engineering viewport and detector plots. Display cuts never change traced solids."""
+from concurrent.futures import ThreadPoolExecutor
 import math
 
 import numpy as np
 from numba import njit
-from PyQt5 import QtCore as C, QtGui as G, QtWidgets as W
+from PyQt5 import QtCore as C, QtGui as G, QtWidgets as W, sip
 from matplotlib.colors import LogNorm, Normalize, LinearSegmentedColormap
 from matplotlib.patches import Circle
 from matplotlib.ticker import MaxNLocator, FuncFormatter
 from desktop_ui import MACOS, TEXT_FONT
 from transport_config import incident_faces, surface_cell
 
-from studio_plot import BG, MUTED, GRID, CYAN, GOLD, axis_style, coord, scaled, bounded_lines
+from studio_plot import BG, VIEW_BG, MUTED, GRID, CYAN, GOLD, axis_style, coord, scaled, bounded_lines
 
 Qt = C.Qt
 CHANNELS = ('#ff656c', '#5ae79d', '#669fff')
@@ -235,23 +236,30 @@ def draw_profile(figure, cfg, result, mode, method):
 
 
 @njit(cache=True, nogil=True)
-def _raster(triangles, ids, axes, origins, palette, visible, selected, cut_axis,
-            cut, scale, h, w, cx, cy, marked, barycentric=None):
+def _geometry(triangles, ids, axes, origins, palette, visible, cut_axis,
+              cut, scale, h, w, cx, cy, barycentric, ss, bounds):
     """Orthographic z buffer for the closed, outward-oriented CAD solids."""
     depth = np.full((h, w), -1.e30, np.float32)
     parts = np.full((h, w), -1, np.int32)
     triangle_at = np.full((h, w), -1, np.int32)
     rgba = np.zeros((h, w, 4), np.uint8)
+    facing = np.empty(len(triangles), np.float32)
     verts = np.empty((3, 3), np.float64)
     eps = 1e-7
     stretch = 1. + 3.*eps
+    left, top, right, bottom = w, h, 0, 0
     for i in range(len(triangles)):
         p = ids[i]
         if not visible[p]:
             continue
         t = triangles[i]
-        if cut_axis >= 0 and t[0, cut_axis] > cut and t[1, cut_axis] > cut and t[2, cut_axis] > cut:
-            continue
+        crosses_cut = False
+        if cut_axis >= 0:
+            a, b, c = t[0, cut_axis], t[1, cut_axis], t[2, cut_axis]
+            if min(a, b, c) > cut:
+                continue
+            # A face lying on the cut must survive in its entirety.
+            crosses_cut = max(a, b, c) > cut
         for j in range(3):
             x, y, z = t[j, 0] - origins[0], t[j, 1] - origins[1], t[j, 2] - origins[2]
             for k in range(3):
@@ -270,20 +278,21 @@ def _raster(triangles, ids, axes, origins, palette, visible, selected, cut_axis,
         y_max = min(h-1, int(math.floor(y0 + max(0., uy, vy))))
         if x_max < x_min or y_max < y_min:
             continue
+        left, top = min(left, x_min), min(top, y_min)
+        right, bottom = max(right, x_max+1), max(bottom, y_max+1)
         length = math.sqrt(nx*nx+ny*ny+nz*nz)
         if nz < 0:
             length = -length
-        # Two softboxes, an upward environment gradient, and a cool grazing rim.
+        # Use face lighting only, so a flat part stays uniform as it moves.
         x, y, z = nx/length, ny/length, nz/length
+        facing[i] = z
         key = max(0., -.46*x+.69*y+.55*z)
         fill = max(0., .82*x+.30*y+.47*z)
         rim = (1.-z)**4
         gloss = max(0., -.33*x+.49*y+.805*z)**32
         strip = max(0., .70*x+.25*y+.667*z)**48
-        bright = .485 + .385*key + .248*fill + .073*y + .13*rim
-        highlight = 57*gloss+56*strip+18*rim
-        # Diffuse white is slightly cooler in shadow. The sky reflection
-        # changes over the rounded sides rather than flattening them.
+        bright = .595 + .34*key + .21*fill + .085*y + .08*rim
+        highlight = 29*gloss+23*strip+10*rim
         cool = max(0., 1.-bright)
         r = min(255, int(bright*palette[p, 0] + highlight))
         g = min(255, int(bright*palette[p, 1] + highlight + 11*cool))
@@ -296,7 +305,7 @@ def _raster(triangles, ids, axes, origins, palette, visible, selected, cut_axis,
         # Long, narrow CAD facets can cover a large box but very few pixels.
         # Bound each scanline using the triangle expanded by the barycentric
         # tolerance. The original inside and depth tests remain authoritative.
-        wide = x_max - x_min > 16 and y_max > y_min
+        wide = x_max - x_min > 4 and y_max > y_min
         if wide:
             ax, ay = x0 - eps*(ux+vx), y0 - eps*(uy+vy)
             bx, by = ax + stretch*ux, ay + stretch*uy
@@ -315,17 +324,21 @@ def _raster(triangles, ids, axes, origins, palette, visible, selected, cut_axis,
             if wide:
                 xa = ax + (py-ay)*ad
                 xb = ax + (py-ay)*ab if py < by or by == dy else bx + (py-by)*bd
-                first = max(first, math.floor(min(xa, xb)))
-                last = min(last, math.ceil(max(xa, xb)))
+                # The triangle is already expanded. Round inwards, allowing
+                # for floating-point error at an integer intersection.
+                first = max(first, math.ceil(min(xa, xb)-1e-8))
+                last = min(last, math.floor(max(xa, xb)+1e-8))
             for px in range(first, last+1):
                 u = ((px-x0)*vy-(py-y0)*vx)*det
                 v = ((py-y0)*ux-(px-x0)*uy)*det
                 if u < -eps or v < -eps or u+v > 1.+eps:
                     continue
-                zz = z0 + u*uz + v*vz
+                # Compare at the buffer's precision. Otherwise rounding can
+                # make coincident faces trade places from pixel to pixel.
+                zz = np.float32(z0 + u*uz + v*vz)
                 if zz <= depth[py, px]:
                     continue
-                if cut_axis >= 0:
+                if crosses_cut:
                     pos = t[0, cut_axis]*(1.-u-v) + t[1, cut_axis]*u + t[2, cut_axis]*v
                     if pos > cut:
                         continue
@@ -341,74 +354,67 @@ def _raster(triangles, ids, axes, origins, palette, visible, selected, cut_axis,
                 rgba[py, px, 0] = r
                 rgba[py, px, 1] = g
                 rgba[py, px, 2] = b
-                rgba[py, px, 3] = 254 if section else 255
-    step = max(2, min(18, h//74))
-    pitch = max(8, min(19, h//58))
-    line = max(1, min(2, h//435))
-    # A soft, studio-style reflection. These preview colors carry no
-    # photometric information and are never used to sample optical paths.
-    for py in range(h):
-        for px in range(w):
-            pid = parts[py,px]
-            if pid < 0:
-                continue
-            if rgba[py,px,3] == 254:
-                depth[py,px] = (cut-origins[cut_axis] -
-                      ((px-cx)*axes[0,cut_axis] - (py-cy)*axes[1,cut_axis])/scale)/axes[2,cut_axis]
-                continue
-            u = (px-cx)/h
-            v = (py-cy)/h
-            band = max(0., 1.-((u+.66*v+.315)*3.35)**2)**2
-            glow = max(0., 1.-((u+.66*v-.195)*7.)**2)**3
-            spec = (33.*band + 23.*glow)
-            if palette[pid,2] > 245 and palette[pid,0] < 170:
-                spec = 61.*band + 36.*glow + 12.*max(0., .5-v)
-            for c in range(3):
-                rgba[py,px,c] = min(255, int(rgba[py,px,c]+spec))
-    # A short-range screen-space contact shadow, plus section hatching.
-    for py in range(h):
-        for px in range(w):
-            pid = parts[py, px]
-            if pid < 0:
-                continue
-            if rgba[py, px, 3] == 254:
-                k = (px+py) % pitch
-                shade = .70 if k < line else 1.02
+                rgba[py, px, 3] = 255
+    # Limit the post-processing and Qt compositing to the projected solids.
+    bounds[0], bounds[1], bounds[2], bounds[3] = left, top, right, bottom
+    # Keep strokes and section hatching at the same logical size while orbiting.
+    line = max(1, round(ss))
+    if cut_axis >= 0 and axes[2, cut_axis] > 1e-6:
+        pitch = round(9*ss)
+        for py in range(top, bottom):
+            for px in range(left, right):
+                pid = parts[py, px]
+                if pid < 0 or triangle_at[py, px] >= 0:
+                    continue
+                depth[py, px] = (cut-origins[cut_axis] -
+                    ((px-cx)*axes[0,cut_axis] - (py-cy)*axes[1,cut_axis])/scale)/axes[2,cut_axis]
+                shade = .66 if (px+py) % pitch < line else 1.02
                 for c in range(3):
                     rgba[py, px, c] = min(255, int(palette[pid,c]*shade+9))
-            else:
-                z = depth[py,px]
-                shade = 1.035 - .105*(py/h)
-                if step <= px < w-step and step <= py < h-step:
-                    for ox,oy in ((-step,0),(step,0),(0,-step),(0,step)):
-                        dz = (depth[py+oy,px+ox]-z)*scale/step
-                        if .35 < dz < 22:
-                            shade -= .082*min(1., dz-.35)*(1.-dz/22.)
-                for c in range(3):
-                    rgba[py, px, c] = min(255, int(rgba[py, px, c]*shade))
-    for py in range(1, h-1):
-        for px in range(1, w-1):
+    return (rgba, parts, triangle_at, depth), facing
+
+
+@njit(cache=True, nogil=True)
+def _paint_edges(rgba, parts, triangle_at, depth, facing, marked, selected, face_ids, scale, line,
+                 left, top, right, bottom):
+    h, w = parts.shape
+    for py in range(max(1, top), min(h-1, bottom)):
+        for px in range(max(1, left), min(w-1, right)):
             pid = parts[py, px]
             if pid < 0:
                 continue
-            edge = False
-            contour = False
+            tri = triangle_at[py, px]
             pad = min(line, py, px, w-px-1, h-py-1)
+            if (tri >= 0 and not marked[tri] and
+                    tri == triangle_at[py, px-pad] == triangle_at[py, px+pad] ==
+                    triangle_at[py-pad, px] == triangle_at[py+pad, px]):
+                continue
+            edge = contour = False
             for ox,oy in ((-pad,0),(pad,0),(0,-pad),(0,pad)):
                 if parts[py+oy,px+ox] != pid:
                     edge = True
-                elif rgba[py+oy,px+ox,3] != rgba[py,px,3]:
+                    break
+                other = triangle_at[py+oy,px+ox]
+                if other == tri:
+                    continue
+                # Stroke a cut or a CAD boundary on one side only.
+                if tri < 0:
                     contour = True
-                elif (depth[py,px]-depth[py+oy,px+ox])*scale > 6*pad:
-                    contour = True
+                elif other >= 0:
+                    if (face_ids is not None and face_ids[tri] >= 0 and face_ids[other] >= 0
+                            and face_ids[tri] != face_ids[other]):
+                        contour |= face_ids[tri] < face_ids[other]
+                    else:
+                        # At grazing angles a continuous plane can span many
+                        # depth units per pixel. Project the gap onto the more
+                        # oblique normal before treating it as an occlusion.
+                        dz = (depth[py, px] - depth[py+oy, px+ox])*scale
+                        contour |= dz * min(facing[tri], facing[other]) > 6*pad
             if edge and pid == selected:
-                rgba[py,px,0], rgba[py,px,1], rgba[py,px,2] = 62, 195, 255
+                rgba[py,px,0], rgba[py,px,1], rgba[py,px,2] = 12, 109, 222
             elif edge or contour:
                 for k in range(3):
-                    rgba[py,px,k] = int(.60*rgba[py,px,k]+.32*(35+31*k))
-            if contour and pid == selected:
-                rgba[py,px,0], rgba[py,px,1], rgba[py,px,2] = 99, 217, 255
-            tri = triangle_at[py,px]
+                    rgba[py,px,k] = int(.21*rgba[py,px,k]+.79*(31+13*k))
             if tri >= 0 and marked[tri]:
                 for ox,oy in ((-pad,0),(pad,0),(0,-pad),(0,pad)):
                     other = triangle_at[py+oy,px+ox]
@@ -419,7 +425,36 @@ def _raster(triangles, ids, axes, origins, palette, visible, selected, cut_axis,
                     rgba[py,px,0] = 186 + int(.27*rgba[py,px,0])
                     rgba[py,px,1] = 105 + int(.27*rgba[py,px,1])
                     rgba[py,px,2] = 12 + int(.20*rgba[py,px,2])
-    return rgba, parts, triangle_at, depth
+
+
+_VIEW_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix='RayLab-view')
+
+
+def _paint_strips(paint, args, bounds):
+    """Read completed depth and ID buffers, writing disjoint rows of the image."""
+    left, top, right, bottom = map(int, bounds)
+    if right <= left or bottom <= top:
+        return []
+    if (right-left)*(bottom-top) <= 150_000:
+        return [paint(*args, left, top, right, bottom)]
+
+    def strip(y):
+        return paint(*args, left, y, right, min(bottom, y+64))
+
+    # Complete all writes before the next pass, even if a receiver was
+    # already found in the first strip.
+    return list(_VIEW_POOL.map(strip, range(top, bottom, 64)))
+
+
+def _raster(triangles, ids, axes, origins, palette, visible, selected, cut_axis,
+            cut, scale, h, w, cx, cy, marked, barycentric=None, face_ids=None, ss=1., bounds=None):
+    if bounds is None:
+        bounds = np.empty(4, np.int32)
+    frame, facing = _geometry(triangles, ids, axes, origins, palette, visible, cut_axis,
+                              cut, scale, h, w, cx, cy, barycentric, ss, bounds)
+    args = (*frame, facing, marked, selected, face_ids, scale, max(1, round(ss)))
+    _paint_strips(_paint_edges, args, bounds)
+    return frame
 
 
 _surface_cell = njit(inline='always')(surface_cell)
@@ -427,13 +462,11 @@ _NO_BARYCENTRIC = np.empty((0, 0, 2), np.float32)
 
 
 @njit(cache=True, nogil=True)
-def _paint_receivers(rgba, triangle_at, depth, marked, tags, colors, uv, n, barycentric, cells, cuts):
-    """Color only visible receiver triangles. Keep picking and lighting independent."""
-    h, w = triangle_at.shape
-    samples = np.full((h, w), -1, np.int32)
+def _paint_receiver_rows(rgba, triangle_at, depth, marked, tags, colors, uv, n, barycentric,
+                         cells, cuts, samples, left, top, right, bottom):
     shown = False
-    for y in range(h):
-        for x in range(w):
+    for y in range(top, bottom):
+        for x in range(left, right):
             tri = triangle_at[y, x]
             if tri < 0 or tags[tri] == -1:
                 continue
@@ -457,17 +490,27 @@ def _paint_receivers(rgba, triangle_at, depth, marked, tags, colors, uv, n, bary
             if not marked[tri]:
                 for c in range(3):
                     rgba[y, x, c] = colors[k, c]
-    return samples, shown
+    return shown
+
+
+def _paint_receivers(rgba, triangle_at, depth, marked, tags, colors, uv, n, barycentric, cells, cuts, bounds):
+    """Keep full-resolution surface lookups independent across disjoint rows."""
+    samples = np.full(triangle_at.shape, -1, np.int32)
+    args = (rgba, triangle_at, depth, marked, tags, colors, uv, n, barycentric, cells, cuts, samples)
+    return samples, any(_paint_strips(_paint_receiver_rows, args, bounds))
 
 
 def warm_view():
     """Compile on a worker so starting the preview does not freeze the event loop."""
-    rgba, _, tri, depth = _raster(np.zeros((1, 3, 3), np.float32), np.zeros(1, np.int32),
+    # Cover one pixel so the edge pass is compiled too.
+    mesh = np.array([[[0, 0, 0], [1, 0, 0], [0, -1, 0]]], np.float32)
+    rgba, _, tri, depth = _raster(mesh, np.zeros(1, np.int32),
             np.eye(3), np.zeros(3), np.zeros((1, 3), np.uint8), np.ones(1, np.bool_),
-            0, 2, 0., 1., 1, 1, 0., 0., np.zeros(1, np.bool_), _NO_BARYCENTRIC)
+            0, 2, 0., 1., 1, 1, 0., 0., np.zeros(1, np.bool_), _NO_BARYCENTRIC,
+            np.zeros(1, np.int32), 1., np.empty(4, np.int32))
     _paint_receivers(rgba, tri, depth, np.zeros(1, np.bool_), np.zeros(1, np.int32),
                      np.zeros((1, 3), np.uint8), np.zeros((2, 4)), 0,
-                     _NO_BARYCENTRIC, np.empty((0, 3), np.int32), np.empty(0, np.uint8))
+                     _NO_BARYCENTRIC, np.empty((0, 3), np.int32), np.empty(0, np.uint8), (0, 0, 1, 1))
 
 
 def view_axes(azimuth, elevation):
@@ -571,26 +614,29 @@ class Viewport(W.QWidget):
         super().__init__()
         self.setSizePolicy(W.QSizePolicy.Ignored, W.QSizePolicy.Ignored)
         self.setMinimumSize(100, 90)
+        self.setAttribute(Qt.WA_OpaquePaintEvent)
         self.setMouseTracking(True)
         self.setCursor(Qt.OpenHandCursor)
         self.triangles = self.result = self.hit = None
-        self.tri_hit = self._marked = None
+        self.tri_hit = self._marked = self._face_ids = None
         self._layer = self._samples = self._probe = None
         self.face_mode = False
         self.receiver_mode = False
         self._dragged = self._secondary = False
         self.visible = self.palette = self.cfg = None
         self.clip_axis, self.clip_fraction = 2, .5
-        self.grid_visible = self.plane_visible = True
+        self.plane_visible = True
         self._nav = []
         self._hover = self._nav_press = None
         self._buffer = self._render_key = self._segment_key = None
+        self._bounds = np.empty(4, np.int32)
         self._segments = []
         self.ray_count = 48
         self.selected = 0
         self.press = self.last = None
         self._refine = C.QTimer(self)
         self._refine.setSingleShot(True)
+        self._refine.setInterval(120)
         self._refine.timeout.connect(self.update)
         self.reset()
 
@@ -624,7 +670,7 @@ class Viewport(W.QWidget):
         self._layer = self._samples = self._probe = None
         if not parts:
             # A draft can follow a solved assembly. Release its picking and display data.
-            self.triangles = self.hit = self.tri_hit = self._marked = None
+            self.triangles = self.hit = self.tri_hit = self._marked = self._face_ids = None
             self.visible = self.palette = self.ids = self._offsets = None
             self._buffer = self._render_key = self._segment_key = None
             self.rays, self._nav, self._segments = [], [], []
@@ -633,6 +679,10 @@ class Viewport(W.QWidget):
         self.triangles = np.ascontiguousarray(np.concatenate([p['mesh'] for p in parts]), dtype=np.float32)
         self.ids = np.repeat(np.arange(len(parts), dtype=np.int32), [len(p['mesh']) for p in parts])
         self._offsets = np.cumsum([0] + [len(p['mesh']) for p in parts])
+        self._face_ids = np.full(len(self.ids), -1, np.int32)
+        for part, first, end in zip(parts, self._offsets, self._offsets[1:]):
+            if part.get('face_ids') is not None:
+                self._face_ids[first:end] = part['face_ids']
         self._marked = np.zeros(len(self.ids), dtype=np.bool_)
         self.tri_hit = None
         self.lo = np.min([p['bbox'][0] for p in parts], axis=0).astype(float)
@@ -712,6 +762,20 @@ class Viewport(W.QWidget):
         finally:
             p.end()
 
+    def preview_motion(self):
+        # Refine a paused drag even if the mouse button is still down.
+        self._refine.start()
+        self.update()
+
+    def finish_motion(self):
+        self._refine.stop()
+        self.update()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.triangles is not None and event.oldSize().isValid():
+            self.preview_motion()
+
     def _receiver(self):
         i, j = ['XYZ'.index(a) for a in axes_of(self.cfg)]
         u, v = np.eye(3)[[i, j]] * self.cfg['width']*.5
@@ -761,76 +825,14 @@ class Viewport(W.QWidget):
         font.setWeight(G.QFont.DemiBold if bold else G.QFont.Normal)
         return font
 
-    def _floor(self, p, axes, scale, project):
-        w, h = self.width(), self.height()
-        floor = self.origin.copy()
-        floor[1] = self.lo[1] - self.span[1]*.006
-        tilt = abs(axes[2, 1])
-        if self.grid_visible:
-            p.save()
-            gradient = G.QLinearGradient(0., 0., 0., h)
-            # Low angles collapse the lattice; the cardinal views use their
-            # screen-aligned coordinate planes to keep a usable scale.
-            front = tilt < .06
-            centre = project(floor)
-            x = .5*np.hypot(w, h) + np.linalg.norm(centre-[w/2, h/2])
-            world_step = 36./scale
-            order = 10.**math.floor(math.log10(world_step))
-            spacing = min(k for k in (1., 2., 5., 10.) if k*order >= world_step*(1-1e-8))*order
-            if front:
-                centre = project(self.origin)
-                vectors = np.eye(2)
-            else:
-                vectors = axes[:2, [0, 2]].T*[1., -1.]
-            reach = math.ceil(x / (max(tilt, .06) if not front else 1.) / (spacing*scale))+2
-            reach = min(1400, reach)
-            if not front and tilt < .25:
-                fade = min(1., (tilt-.06)/.19)
-            else:
-                fade = 1.
-            for major in (False, True):
-                opacity = int((67 if major else 36) * fade)
-                c = G.QColor(139, 172, 211)
-                for step, amount in ((0., .025), (.32, .16), (.68, .90), (.88, 1.), (1., .59)):
-                    c.setAlpha(round(opacity*(.71 if front else amount)))
-                    gradient.setColorAt(step, c)
-                p.setPen(G.QPen(G.QBrush(gradient), .85 if major else .68))
-                lines = []
-                for a, b in (vectors, vectors[::-1]):
-                    far = a * reach * spacing * scale
-                    offset = b * spacing * scale
-                    for i in range(-reach, reach+1):
-                        if (i % 5 == 0) == major:
-                            at = centre+offset*i
-                            lines.append(C.QLineF(*(at-far), *(at+far)))
-                p.drawLines(lines)
-            p.restore()
-
-        # Contact shadow below the body. It is a viewport shading aid only.
-        if axes[2, 1] > .01 and self.visible.any():
-            p.save()
-            if self.clip_axis in (0, 2):
-                floor[self.clip_axis] -= .5*(1-self.clip_fraction)*self.span[self.clip_axis]
-            pos = project(floor)
-            radius = scale*max(self.span[0], self.span[2])
-            p.translate(*pos)
-            p.scale(radius*.77, radius*max(.105, .68*tilt))
-            shadow = G.QRadialGradient(0., 0., 1.)
-            for stop, alpha in [(0., 179), (.35, 162), (.61, 106), (.82, 27), (1., 0)]:
-                shadow.setColorAt(stop, G.QColor(1, 8, 19, int(alpha*min(1., tilt/.09))))
-            p.setPen(Qt.NoPen)
-            p.setBrush(G.QBrush(shadow))
-            p.drawEllipse(C.QRectF(-1., -1., 2., 2.))
-            p.restore()
-
     def _plane(self, p, projected):
         p.save()
-        pen = G.QPen(G.QColor(119, 220, 248, 192), 1.05)
+        pen = G.QPen(G.QColor(34, 122, 173, 195), 1.05)
         pen.setDashPattern([5., 4.])
         p.setPen(pen)
-        p.setBrush(Qt.NoBrush if self._layer else G.QColor(87, 192, 237, 12))
+        p.setBrush(Qt.NoBrush if self._layer else G.QColor(43, 150, 208, 12))
         p.drawPolygon(G.QPolygonF([C.QPointF(*q) for q in projected]))
-        p.setPen(G.QPen(G.QColor(140, 231, 255, 235), 1.7))
+        p.setPen(G.QPen(G.QColor(23, 123, 182, 240), 1.7))
         for i, a in enumerate(projected):
             for j in (1, -1):
                 d = projected[(i+j)%4]-a
@@ -873,14 +875,16 @@ class Viewport(W.QWidget):
 
     def _paths(self, p, plane, co, cut, project):
         p.save()
-        colors = ['#ff5260', '#31f28a', '#488bff']
+        colors = ['#ec3648', '#00b469', '#2268f2']
         for channel, segments in self._ray_lines(plane, co, cut):
-            pts = project(segments).reshape(-1, 4)
-            paths = [C.QLineF(*v) for v in pts]
+            # Project the endpoints together and pass contiguous double-precision
+            # QLineFs to Qt instead of allocating a Python object for each bounce.
+            paths = sip.array(C.QLineF, len(segments))
+            np.frombuffer(paths, np.float64).reshape(-1, 2)[:] = project(segments.reshape(-1, 3))
             alpha = int(np.clip(960/math.sqrt(max(1, self.ray_count)), 41, 212))
-            # A dark keyline maintains separation over bright surfaces.
+            # Keep the rays legible over the shaded parts and the white canvas.
             if self.ray_count <= 96:
-                p.setPen(G.QPen(G.QColor(6, 24, 42, alpha//4), 2.15))
+                p.setPen(G.QPen(G.QColor(255, 255, 255, alpha//2), 2.15))
                 p.drawLines(paths)
             color = G.QColor(colors[channel])
             color.setAlpha(alpha)
@@ -899,7 +903,7 @@ class Viewport(W.QWidget):
             p.setPen(Qt.NoPen)
             p.setBrush(G.QBrush(glow))
             p.drawEllipse(q, 13., 13.)
-            p.setPen(G.QPen(G.QColor('#fff1c8'), 1.2))
+            p.setPen(G.QPen(G.QColor('#ad5b07'), 1.2))
             p.setBrush(G.QColor('#ffb44a'))
             p.drawEllipse(q, 3.1, 3.1)
             if self.cfg.get('extra_sources') and len(lamps) <= 24:
@@ -920,8 +924,11 @@ class Viewport(W.QWidget):
         scale, middle = self._camera(axes, plane)
         co = self.clip_axis
         cut = float(self.lo[co] + self.span[co]*self.clip_fraction)
-        # Bound the pixel cost of motion without dropping small CAD facets.
-        ss = min(1., math.sqrt(180000 / (w*h))) if preview else (2 if w*h < 1120000 else 1)
+        # Supersample small views even during motion. For larger views aim
+        # for the display density, with at least one sample per logical pixel.
+        budget = 2_250_000 if preview else 4_500_000
+        target = self.devicePixelRatioF() if preview and 4*w*h > budget else 2.
+        ss = max(1., min(target, math.sqrt(budget / (w*h))))
         key = (w, h, ss, self.azimuth, self.elevation, scale, tuple(middle), self.selected,
                co, cut, self.palette.tobytes(), self.visible.tobytes())
         if key != self._render_key:
@@ -933,38 +940,40 @@ class Viewport(W.QWidget):
                 self.triangles, self.ids, axes, self.origin, self.palette,
                 self.visible, int(self.selected), co, cut, float(scale*ss),
                 height, width, float(middle[0]*ss), float(middle[1]*ss),
-                self._marked, barycentric)
+                self._marked, barycentric, self._face_ids, ss, self._bounds)
             if layer:
                 uv = layer.project(axes, self.origin, scale*ss, middle*ss)
                 self._samples, self._shown = _paint_receivers(
                     self._buffer, self.tri_hit, depth, self._marked, layer.tags, layer.colors, uv, layer.n,
-                    barycentric, layer.cells, layer.cuts)
+                    barycentric, layer.cells, layer.cuts, self._bounds)
             self._render_key = key
         self.ss = ss
         return axes, plane, scale, middle, co, cut
 
     def _draw(self, p):
         w, h = self.width(), self.height()
-        gradient = G.QLinearGradient(.22*w, 0., .75*w, h)
-        gradient.setColorAt(0., G.QColor('#263b52'))
-        gradient.setColorAt(.55, G.QColor('#1d3045'))
-        gradient.setColorAt(1., G.QColor('#152538'))
-        p.fillRect(self.rect(), gradient)
+        p.fillRect(self.rect(), G.QColor(VIEW_BG))
         if self.triangles is None:
-            p.setPen(G.QColor('#aec8df'))
+            p.setPen(G.QColor('#51667e'))
             p.drawText(self.rect(), Qt.AlignCenter, '将 STEP、STP 或 NPZ 模型拖到此处')
             return
-        moving = self.press is not None and self.press != self.last
-        axes, plane, scale, middle, co, cut = self._render_mesh(moving or self._refine.isActive())
+        axes, plane, scale, middle, co, cut = self._render_mesh(self._refine.isActive())
         p.setRenderHint(G.QPainter.SmoothPixmapTransform)
         p.setRenderHint(G.QPainter.Antialiasing)
         def project(v):
             return (v-self.origin) @ axes[:2].T * np.array([scale, -scale]) + middle
 
-        self._floor(p, axes, scale, project)
-        rows, cols = self.hit.shape
-        image = G.QImage(self._buffer.data, cols, rows, cols*4, G.QImage.Format_RGBA8888)
-        p.drawImage(C.QRectF(self.rect()), image, C.QRectF(0., 0., w*self.ss, h*self.ss))
+        x, y, right, bottom = self._bounds / self.ss
+        if right > x and bottom > y:
+            rows, cols = self.hit.shape
+            image = G.QImage(self._buffer.data, cols, rows, cols*4, G.QImage.Format_RGBA8888_Premultiplied)
+            p.save()
+            # Leave a border for bilinear filtering and keep the full image
+            # transform so the model stays registered with probes and rays.
+            rect = C.QRectF(x-2, y-2, right-x+4, bottom-y+4).toAlignedRect()
+            p.setClipRect(rect, Qt.IntersectClip)
+            p.drawImage(C.QRectF(self.rect()), image, C.QRectF(0., 0., w*self.ss, h*self.ss))
+            p.restore()
         if self.plane_visible:
             self._plane(p, project(plane))
         if not self._layer or self.ray_count:
@@ -974,9 +983,14 @@ class Viewport(W.QWidget):
         if self._layer:
             self._receiver_legend(p)
 
+    def _pixel_at(self, pos):
+        if not (0 <= pos.x() < self.width() and 0 <= pos.y() < self.height()):
+            return -1, -1
+        return math.floor(pos.y()*self.ss), math.floor(pos.x()*self.ss)
+
     def _sample_at(self, pos):
         if pos is not None and self._samples is not None:
-            y, x = int(pos.y()*self.ss), int(pos.x()*self.ss)
+            y, x = self._pixel_at(pos)
             if 0 <= y < self._samples.shape[0] and 0 <= x < self._samples.shape[1]:
                 return int(self._samples[y, x])
         return -1
@@ -1035,7 +1049,7 @@ class Viewport(W.QWidget):
             vec = axes[:2, i]*[29., -29.]
             if np.linalg.norm(vec) < 3.:
                 continue
-            ink = G.QColor(['#ff787d', '#6ae7ac', '#69abff'][i])
+            ink = G.QColor(['#cb3542', '#098453', '#1468cf'][i])
             p.setPen(G.QPen(ink, 1.7))
             p.drawLine(C.QLineF(*center, *(center+vec)))
             p.setBrush(ink)
@@ -1049,7 +1063,7 @@ class Viewport(W.QWidget):
         decade = 10**math.floor(math.log10(target))
         tick = max(q for q in [1., 2., 2.5, 5.] if q <= target/decade+1e-12)*decade
         left, right, y = w-22.-tick*scale, w-22., h-24.
-        p.setPen(G.QPen(G.QColor('#c7d9ec'), 1.2))
+        p.setPen(G.QPen(G.QColor('#415973'), 1.2))
         p.drawLine(C.QLineF(left, y, right, y))
         for i in range(5):
             x = left + (right-left)*i/4.
@@ -1064,9 +1078,6 @@ class Viewport(W.QWidget):
         self._nav = []
         cx, cy = self.width()-62., 57.
         center = np.array([cx, cy])
-        p.setPen(G.QPen(G.QColor(121, 161, 203, 88), 1.0))
-        p.setBrush(G.QColor(14, 30, 48, 95))
-        p.drawEllipse(C.QPointF(cx, cy), 42., 42.)
         face_labels = {
             (0, 1): ('right','右'), (0,-1): ('left','左'),
             (1, 1): ('top','上'), (1,-1): ('bottom','下'),
@@ -1083,8 +1094,8 @@ class Viewport(W.QWidget):
             face = G.QPolygonF([C.QPointF(*q) for q in points])
             self._nav.append((key, face))
             active = self._hover == key
-            p.setBrush(G.QColor('#8ddaff' if active else ('#7891ac','#d0dbeb','#a4b9d1')[i]))
-            p.setPen(G.QPen(G.QColor('#1e3551'), 1.1))
+            p.setBrush(G.QColor('#8ddaff' if active else ('#b2c6db','#eef4fc','#d4e2f1')[i]))
+            p.setPen(G.QPen(G.QColor('#526a84'), 1.1))
             p.drawPolygon(face)
             if abs(axes[2,i]) > .27:
                 x, y = points.mean(axis=0)
@@ -1096,7 +1107,7 @@ class Viewport(W.QWidget):
         self._nav.append(('home', G.QPolygonF(home)))
         p.translate(home.center())
         p.setBrush(Qt.NoBrush)
-        p.setPen(G.QPen(G.QColor('#76e0ff' if self._hover == 'home' else '#acc4df'), 1.4))
+        p.setPen(G.QPen(G.QColor('#1262c5' if self._hover == 'home' else '#51667e'), 1.4))
         p.drawPolyline(G.QPolygonF([C.QPointF(x,y) for x,y in
             [(-7,0),(0,-6),(7,0),(5,0),(5,6),(1.7,6),(1.7,2),(-1.7,2),(-1.7,6),(-5,6),(-5,0)]]))
         p.restore()
@@ -1140,11 +1151,11 @@ class Viewport(W.QWidget):
                 before = self._sample_at(self._probe)
                 self._probe = None if key else event.pos()
                 if before != self._sample_at(self._probe):
-                    self.update()
+                    self.update(12, 40, 124, 248)
             if self._hover != key:
                 self._hover = key
                 self.setCursor(Qt.PointingHandCursor if key else self._idle_cursor())
-                self.update()
+                self.update(self.width()-124, 0, 124, 116)
             return
         if not self._dragged and (event.pos()-self.press).manhattanLength() < 4:
             return
@@ -1157,19 +1168,20 @@ class Viewport(W.QWidget):
             self.elevation = float(np.clip(self.elevation+d.y()*.42, -90., 90.))
         else:
             self.pan += [d.x(), d.y()]
-        self.update()
+        self.preview_motion()
 
     def leaveEvent(self, event):
+        if self._hover or self._probe is not None:
+            self.update()
         self._hover = self._probe = None
         self.setCursor(self._idle_cursor())
-        self.update()
 
     def _pick_at(self, pos):
         """Return part and local triangle, using -1 for background or cut fill."""
         # A click can arrive before the wheel timer or even the next paint.
         self._refine.stop()
         self._render_mesh()
-        j, i = self.ss*pos.y(), self.ss*pos.x()
+        j, i = self._pixel_at(pos)
         if not (0 <= j < self.hit.shape[0] and 0 <= i < self.hit.shape[1]):
             return -1, -1
         part = int(self.hit[j, i])
@@ -1192,7 +1204,7 @@ class Viewport(W.QWidget):
         # Release before a modal menu or dialog starts its own event loop.
         self.press = self.last = None
         self.setCursor(self._idle_cursor())
-        self.update()
+        self.finish_motion()
         if not click or self.triangles is None:
             return
         if self._secondary:
@@ -1221,6 +1233,5 @@ class Viewport(W.QWidget):
         self.zoom = float(np.clip(prev * 1.15**(delta/120), .075, 60))
         offset = np.array([event.x(), event.y()]) - self._viewport_center()
         self.pan = (self.pan - offset)*(self.zoom/prev) + offset
-        self._refine.start(150)
-        self.update()
+        self.preview_motion()
         event.accept()

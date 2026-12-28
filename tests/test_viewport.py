@@ -38,6 +38,7 @@ class ViewportTests(unittest.TestCase):
             self.view._draw(painter)
         finally:
             painter.end()
+        return frame
 
     def zoom(self, x=366, y=200):
         pos = C.QPointF(x, y)
@@ -47,6 +48,73 @@ class ViewportTests(unittest.TestCase):
     def camera(self):
         v = self.view
         return v._camera(view_axes(v.azimuth, v.elevation), v._receiver())
+
+    def test_plain_light_canvas_in_front_and_isometric_views(self):
+        v = self.view
+        v.plane_visible = False
+        for direction in ('front', 'iso'):
+            v.orient(direction)
+            frame = self.draw()
+            # A strip beside the model, clear of navigation controls.
+            strip = frame.copy(10, 40, 130, 240)
+            self.assertGreater(strip.pixelColor(0, 0).lightness(), 230)
+            pixels = np.frombuffer(strip.constBits().asstring(strip.byteCount()), np.uint32)
+            self.assertTrue(np.all(pixels == pixels[0]))
+
+    def test_outlines_distinguish_cad_faces_but_not_triangle_seams(self):
+        v = self.view
+        points = np.array([[-1,-1,0], [1,-1,0], [1,1,0], [-1,1,0]], np.float32)
+        part = dict(self.parts[0], mesh=points[[[0,1,2], [2,3,0]]])
+        v.model(v.cfg, [part])
+        v.orient('front')
+        v._render_mesh()
+        plain, hits = v._buffer.copy(), v.tri_hit.copy()
+        for ids in ([5, 5], [5, 6]):
+            v.model(v.cfg, [dict(part, face_ids=np.array(ids))])
+            v.orient('front')
+            v._render_mesh()
+            np.testing.assert_array_equal(v.tri_hit, hits)
+            self.assertEqual(np.any(v._buffer != plain), ids[0] != ids[1])
+
+    def test_grazing_angles_do_not_outline_the_diagonal_of_a_flat_face(self):
+        v = self.view
+        points = np.array([[-1,-1,0], [1,-1,0], [1,1,0], [-1,1,0]], np.float32)
+        for ids in (None, [5, 5]):
+            part = dict(self.parts[0], mesh=points[[[0,1,2], [2,3,0]]], face_ids=ids)
+            v.model(v.cfg, [part])
+            v.orient('front')
+            self.camera()
+            for azimuth, elevation in [(85., 0.), (-83., 7.), (0., 86.), (0., -82.)]:
+                v.azimuth, v.elevation = azimuth, elevation
+                v._render_mesh()
+                # The middle of the face straddles both triangles, far from
+                # its true boundary, even when nearly edge-on.
+                y, x = np.rint(self.camera()[1][::-1]*v.ss).astype(int)
+                area = np.s_[y-10:y+11, x-10:x+11]
+                np.testing.assert_array_equal(np.unique(v.tri_hit[area]), [0, 1])
+                self.assertTrue(np.all(v._buffer[area] == v._buffer[y, x]))
+
+    def test_coincident_parts_keep_a_single_depth_winner(self):
+        v = self.view
+        v.model(dict(v.cfg, materials=v.cfg['materials']*2), self.parts*2)
+        v.orient('iso')
+        v._render_mesh()
+        self.assertGreater(np.count_nonzero(v.hit == 0), 1000)
+        self.assertFalse((v.hit == 1).any())
+
+    def test_cut_exactly_on_a_face_keeps_every_pixel(self):
+        v = self.view
+        mesh = self.parts[0]['mesh'].copy()
+        mesh[:, :, 2] = 26.75
+        part = dict(mesh=mesh, bbox=[[-1, -1, 26.75], [1, 1, 26.75]])
+        v.model(v.cfg, [part])
+        v.orient('iso')
+        v._render_mesh()
+        expected = v.tri_hit.copy()
+        self.assertTrue((expected == 0).any())
+        v.clip_axis, v.clip_fraction = 2, 0.
+        v._render_mesh()
+        np.testing.assert_array_equal(v.tri_hit, expected)
 
     def test_orbit_preserves_screen_scale_and_pivot_even_after_zoom(self):
         v = self.view
@@ -126,24 +194,25 @@ class ViewportTests(unittest.TestCase):
 
     def test_wheel_refines_and_click_uses_precise_face(self):
         v = self.view
-        self.zoom()
+        v.resize(1100, 700)
+        self.zoom(550, 350)
         self.draw()
-        self.assertLess(v.ss, 1)
+        self.assertTrue(1 <= v.ss < 2)
         loop = C.QEventLoop()
         v._refine.timeout.connect(loop.quit)
         C.QTimer.singleShot(1000, loop.quit)
         loop.exec_()
         self.assertFalse(v._refine.isActive())
         self.draw()
-        self.assertEqual(v.hit.shape, (802, 1466))
+        self.assertEqual(v.hit.shape, (1400, 2200))
         picked = []
         v.facePicked.connect(lambda part, tri: picked.append((part, tri)))
-        self.zoom()
+        self.zoom(550, 350)
         self.draw()
-        self.assertLess(v.ss, 1)
+        self.assertTrue(1 <= v.ss < 2)
         # A further wheel event can be queued immediately before the click.
-        self.zoom()
-        pos = C.QPointF(366, 200)
+        self.zoom(550, 350)
+        pos = C.QPointF(550, 350)
         v.mousePressEvent(G.QMouseEvent(C.QEvent.MouseButtonPress, pos, C.Qt.LeftButton,
                                        C.Qt.LeftButton, C.Qt.ShiftModifier))
         v.mouseReleaseEvent(G.QMouseEvent(C.QEvent.MouseButtonRelease, pos, C.Qt.LeftButton,
@@ -176,7 +245,8 @@ class ViewportTests(unittest.TestCase):
         self.assertFalse(menus)
         self.zoom()
         self.draw()
-        self.assertLess(v.ss, 1)
+        # Small previews keep full antialiasing even during motion.
+        self.assertEqual(v.hit.shape, (802, 1466))
         click(C.Qt.RightButton)
         self.assertEqual(v.ss, 2)
         self.assertFalse(v._refine.isActive())
@@ -217,6 +287,7 @@ class ViewportTests(unittest.TestCase):
     def test_rotate_and_pan_refine_on_release(self):
         v = self.view
         v.resize(1401, 801)
+        self.enterContext(patch.object(v, 'devicePixelRatioF', return_value=2.))
         for button in (C.Qt.LeftButton, C.Qt.RightButton):
             start, end = C.QPointF(400, 300), C.QPointF(520, 320)
             v.mousePressEvent(G.QMouseEvent(C.QEvent.MouseButtonPress, start, button,
@@ -224,13 +295,39 @@ class ViewportTests(unittest.TestCase):
             v.mouseMoveEvent(G.QMouseEvent(C.QEvent.MouseMove, end, C.Qt.NoButton,
                                           button, C.Qt.NoModifier))
             self.draw()
-            self.assertLess(v.hit.size, 182000)
+            self.assertTrue(v._refine.isActive())
+            self.assertGreater(v.hit.shape[0], v.height())
+            self.assertGreater(v.hit.shape[1], v.width())
+            self.assertLess(v.ss, 2)
             v.mouseReleaseEvent(G.QMouseEvent(C.QEvent.MouseButtonRelease, end, button,
                                              C.Qt.NoButton, C.Qt.NoModifier))
             self.draw()
-            self.assertEqual(v.hit.shape, (801, 1401))
+            self.assertFalse(v._refine.isActive())
+            self.assertEqual(v.hit.shape, (1602, 2802))
         self.assertNotEqual(v.azimuth, 0.)
         np.testing.assert_array_equal(v.pan, [120., 20.])
+
+    def test_paused_orbit_refines_and_fractional_scale_picks_correctly(self):
+        v = self.view
+        v.resize(1601, 901)
+        start, end = C.QPointF(700, 400), C.QPointF(730, 410)
+        v.mousePressEvent(G.QMouseEvent(C.QEvent.MouseButtonPress, start, C.Qt.LeftButton,
+                                       C.Qt.LeftButton, C.Qt.NoModifier))
+        v.mouseMoveEvent(G.QMouseEvent(C.QEvent.MouseMove, end, C.Qt.NoButton,
+                                      C.Qt.LeftButton, C.Qt.NoModifier))
+        self.draw()
+        self.assertGreaterEqual(v.ss, 1)
+        preview_scale = v.ss
+        loop = C.QEventLoop()
+        v._refine.timeout.connect(loop.quit)
+        C.QTimer.singleShot(1000, loop.quit)
+        loop.exec_()
+        self.draw()
+        self.assertGreater(v.ss, preview_scale)
+        self.assertLess(v.ss, 2)
+        self.assertEqual(v._pick_at(C.QPoint(800, 450)), (0, 0))
+        self.assertEqual(v._pick_at(C.QPoint(-1, 450)), (-1, -1))
+        self.assertEqual(v._pixel_at(C.QPoint(v.width(), 450)), (-1, -1))
 
     def test_scanline_bounds_preserve_triangle_coverage(self):
         # Include flat edges, almost edge-on facets, both winding orders and

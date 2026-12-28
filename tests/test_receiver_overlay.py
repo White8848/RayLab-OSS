@@ -80,11 +80,15 @@ class ReceiverOverlayTests(unittest.TestCase):
         np.testing.assert_array_equal(v.tri_hit, triangles)
         np.testing.assert_array_equal(self.render('off'), plain)
         # Reproject after orbiting, at the fractional sampling scale used during a drag.
-        v.resize(641, 401)
+        v.resize(1101, 621)
         v.azimuth, v.elevation = 105., -25.
         v.set_receiver_layer('incident', log=True)
-        v._render_mesh(preview=True)
-        np.testing.assert_array_equal(v._buffer[self.pixel(1., .5, -2.)][:3], HIGH)
+        with patch.object(v, 'devicePixelRatioF', return_value=1.5):
+            v._render_mesh(preview=True)
+        self.assertEqual(v.ss, 1.5)
+        y, x = self.pixel(1., .5, -2.)
+        self.assertEqual(v._sample_at(QPoint(round(x/v.ss), round(y/v.ss))), 1)
+        np.testing.assert_array_equal(v._buffer[y, x, :3], HIGH)
         np.testing.assert_array_equal(v._buffer[self.pixel(1., 1.5, 1.)][:3], LOW)
 
     def test_occlusion_visibility_and_section_fill(self):
@@ -126,6 +130,24 @@ class ReceiverOverlayTests(unittest.TestCase):
         np.testing.assert_array_equal(marked[v.hit == 1], absorbed[v.hit == 1])
         v.clear_face()
         np.testing.assert_array_equal(self.render('absorbed'), absorbed)
+
+    def test_large_receiver_covers_every_visible_row_and_clears_offscreen(self):
+        plate = _box('plate', (-2, -2, 0), (2, 2, 1))
+        v = self.scene([plate], dict(receiver_flux={'front': 10.}),
+                       watch_faces=[dict(part=0, id=7, name='front')])
+        v.resize(847, 539)
+        v.pan += [8., -75.]
+        image = self.render('flux')
+        self.assertTrue(v._shown)
+        visible = v.tri_hit >= 0
+        self.assertGreater(visible.sum(), 150_000)
+        np.testing.assert_array_equal(v._samples == 0, visible)
+        self.assertTrue(np.all(image[visible] == HIGH))
+        v.pan += [1000., 0.]
+        self.render('flux')
+        self.assertFalse(v._shown)
+        self.assertTrue(np.all(v._samples == -1))
+        self.assertFalse(v._buffer.any())
 
     def test_simultaneous_incident_maps_share_scale_but_not_samples(self):
         parts = [_box('left', (-2, -1, 0), (0, 1, 1)), _box('right', (0, -1, .5), (2, 1, 2))]
@@ -371,3 +393,52 @@ class ReceiverOverlayTests(unittest.TestCase):
         assign('import')
         self.assertIsNone(w.view._layer)
         self.assertFalse(layers.isEnabled())
+
+    def test_workspace_builds_only_visible_charts_and_reuses_unchanged_axes(self):
+        w = MainWindow()
+        self.enterContext(patch.object(w, 'confirm', return_value=True))
+        self.enterContext(patch.object(w, 'store_layout'))
+        self.addCleanup(w.close)
+        self.addCleanup(self.app.processEvents)
+        parts = [_box('plate', (-2, -2, 1), (2, 2, 2))]
+        cfg = dict(default_project(), axis='+Z', detector=[0., 0., 5.], width=6., roi=2.,
+                   pixels=11, rays=256, exponent=1., cutoff=1.e-8, materials=[material('plate')])
+        result = simulate(dict(cfg, backend='cpu', cpu_threads=1), parts=parts)
+
+        def assign(data):
+            task = 'simulate' if data is not None else 'import'
+            w.assign(SimpleNamespace(task=task, cfg=cfg, result=data, parts=parts, path='test.step'))
+
+        assign(result)
+        self.assertFalse(w.heat.figure.axes)
+        self.assertFalse(w.profile.figure.axes)
+        w.pages.setCurrentIndex(1)
+        heat = w.map_ax
+        self.assertIsNotNone(heat)
+        self.assertFalse(w.profile.figure.axes)
+        w.pages.setCurrentIndex(2)
+        profile = w.profile.figure.axes[0]
+        w.pages.setCurrentIndex(0)
+        w.pages.setCurrentIndex(1)
+        self.assertIs(w.map_ax, heat)
+        w.circle.click()
+        self.assertIsNot(w.map_ax, heat)
+        w.pages.setCurrentIndex(2)
+        self.assertIs(w.profile.figure.axes[0], profile)
+        w.method.setCurrentIndex(w.method.findData('centre'))
+        self.assertIsNot(w.profile.figure.axes[0], profile)
+        heat = w.map_ax
+        w.profile_mode.setCurrentIndex(w.profile_mode.findData('total'))
+        self.assertIs(w.map_ax, heat)
+        w.pages.setCurrentIndex(1)
+        self.assertIsNot(w.map_ax, heat)
+        np.testing.assert_array_equal(w.map_ax.images[0].get_array(), result['grid'])
+        w.map_mode.setCurrentIndex(w.map_mode.findData('luminance'))
+        assign(dict(result, luminance=np.ones_like(result['luminance'])))
+        np.testing.assert_array_equal(w.map_ax.images[0].get_array(), 1.)
+
+        assign(None)
+        self.assertIsNone(w.map_ax)
+        for canvas in (w.heat, w.profile):
+            self.assertFalse(canvas.figure.axes)
+            self.assertTrue(canvas.figure.texts)
